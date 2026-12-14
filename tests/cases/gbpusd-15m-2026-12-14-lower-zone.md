@@ -1,0 +1,63 @@
+# Calibration case 2: GBPUSD 15m, the lower zone, 2026-12-10 to 2026-12-14
+
+The project owner marked this zone while reviewing M3 on the live chart. It led to the quiet continuation (decision D12) and to taps (decision D13); see "Changes after M3" in the [concept](../../docs/concept.md). It continues the [reference case](gbpusd-15m-2026-12-11.md) and uses its pixel scale (13.62 px per pip, measured upward).
+
+## Source
+
+- **Chart:** a screenshot of a GBPUSD 15-minute chart, taken on 2026-12-14. The screenshot is not part of the repository.
+- **Owner's marking:** a hand-drawn zone from about 153 to 399 px. It is the lower zone of the reference case.
+- **No market data in this file.** Only pixel values, bar times and events are recorded.
+
+## What happens in the zone
+
+Price trades in the zone twice. Times are bar open times in UTC.
+
+| Time | What happens |
+|---|---|
+| 2026-12-10 19:45 | The range above the zone ends: price leaves it slowly downward, in the direction of the impulse that built it. |
+| 2026-12-10 21:00 to 2026-12-11 07:15 | **First visit.** Price moves sideways in the zone for about ten hours. |
+| 2026-12-11 07:30 | Price leaves the zone upward with a strong bar (#8 of the reference case). |
+| 2026-12-11 17:30 to 2026-12-14 07:00 | **Second visit.** After the breakdown of the reference case, price returns and moves sideways in the zone again (r2 of the reference case, which starts at #48 and forms at #53). |
+| 2026-12-14 07:15 | A down bar closes at 195 px. That is below the dense part of the second visit, but still inside the marked zone. |
+| 2026-12-14 07:45 | A down bar closes at -7 px, below the marked zone. |
+
+## Labels
+
+Proposed from the owner's marking and remarks, and confirmed by the owner on 2026-12-14 (decision D11).
+
+| Label | Expected |
+|---|---|
+| Range on the first visit | detected, with edges close to the marked zone |
+| Range on the second visit | detected (r2) |
+| Breakout of the second visit | on 2026-12-14 07:45, the first strong close below the marked zone; 07:15 is too early |
+
+## Measured
+
+### M3
+
+- **First visit:** no range. The engine was IDLE after the quiet end of 2026-12-10 19:45, and no new impulse fired.
+- **Second visit:** r2 forms on 2026-12-11 18:45. Its Core later moves up inside the zone. BREAKOUT_DOWN on 2026-12-14 07:15.
+
+### M3a
+
+Full history, without a calculation start. Edges converted to pixels.
+
+| Time (UTC) | Core mode | Taps mode |
+|---|---|---|
+| 2026-12-10 22:15 | FORMING r0: Core 155 to 230 px, taps 1/1 | the same |
+| 2026-12-10 22:30 | TAP_TOP; the Core grows to 155 to 381 px | the same; Taps 155 to 381 px |
+| 2026-12-11 07:30 | BREAKOUT_UP from Core 176 to 342 px, n = 41, taps 4/3 | BREAKOUT_UP from Taps 155 to 381 px |
+| 2026-12-11 18:45 | FORMING r2: Core 153 to 232 px, taps 2/1 | the same |
+| 2026-12-14 03:45 | TAP_TOP, taps 3/1; Core 274 to 356 px, Taps 153 to 377 px | the same |
+| 2026-12-14 06:45 | TAP_TOP, taps 4/1 | the same |
+| 2026-12-14 07:15 | BREAKOUT_DOWN from Core 257 to 377 px, n = 55, taps 4/1 | the bar joins as a bottom tap, taps 4/2 |
+| 2026-12-14 07:45 | IMPULSE | IMPULSE, BREAKOUT_DOWN from Taps 153 to 377 px, n = 57, taps 4/2 |
+
+- **First visit:** detected in both modes through the quiet continuation. At its breakout the tap envelope (155 to 381 px) is close to the marked zone (153 to 399 px); the Core (176 to 342 px) is narrower.
+- **Second visit, Core mode:** the breakout stays on 07:15. The Core has moved up to 257 to 377 px, so a close at 195 px is a strong close below it.
+- **Second visit, Taps mode:** the tap envelope keeps the bottom that the range tested at its start (153 px, the bottom of the marked zone). The 07:15 bar is a tap, and the breakout comes at 07:45, as labelled.
+- **Top edge:** the tap envelope ends at 377 px, 22 px (1.6 pips) below the top of the marked zone.
+
+## Open
+
+- **Former range:** from M4 on, r0 and r2 stay on the chart as former ranges. From M5 on, r2 should link to r0.
