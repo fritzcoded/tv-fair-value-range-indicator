@@ -7,7 +7,9 @@ indicator("FVR probe P2: requested state", overlay = false)
 
 int iFrom = input.time(timestamp("01 Dec 2026 00:00 +0000"), "Count from")
 
-// A var counter and a var array (sum of the last 5 closes), both counted from a fixed time.
+// @function A var counter and a var array (sum of the last 5 closes), both counted from a fixed time.
+// @param fromTime Bars before this time are not counted.
+// @returns [count, sum of the last 5 closes].
 state(int fromTime) =>
     var int n = 0
     var array<float> closes = array.new<float>()
@@ -19,7 +21,9 @@ state(int fromTime) =>
     float s = array.size(closes) > 0 ? array.sum(closes) : na
     [n, s]
 
-// Non-repainting snapshot: the state after the last completed slot bar, with that bar's open time.
+// @function Non-repainting snapshot for request.security: the state after the last completed slot bar.
+// @param fromTime Passed on to state().
+// @returns [open time of that slot bar, count, sum], all taken with [1].
 snap(int fromTime) =>
     [n, s] = state(fromTime)
     [time[1], n[1], s[1]]
@@ -33,10 +37,18 @@ snap(int fromTime) =>
 var array<string> rowsNative = array.new<string>()
 var array<string> rows60 = array.new<string>()
 var array<string> rowsD = array.new<string>()
+// @function Appends a row and keeps the last 4.
+// @param a The rows. Changed in place.
+// @param row The new row.
 keep(array<string> a, string row) =>
     array.push(a, row)
     if array.size(a) > 4
         array.shift(a)
+// @function Formats one table row.
+// @param t The bar open time.
+// @param n The count.
+// @param s The sum.
+// @returns The text.
 row(int t, int n, float s) => str.format_time(t, "yyyy-MM-dd HH:mm", "UTC") + " n " + str.tostring(n) + " s " + str.tostring(s, "#.#####")
 if barstate.isconfirmed
     keep(rowsNative, row(time, nNative, sNative))

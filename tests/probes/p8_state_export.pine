@@ -9,6 +9,8 @@ indicator("FVR probe P8: state export", overlay = true)
 
 string iTf = input.timeframe("60", "Timeframe")
 
+// @function A minimal engine: a var counter whose state array is packed on the last slot bar, before the bar is processed.
+// @returns [open time of the last completed slot bar, its count, the state array or na].
 engine() =>
     var int n = 0
     // Packed before this bar is processed, so the state describes the last completed slot bar.
