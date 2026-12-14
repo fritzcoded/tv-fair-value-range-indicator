@@ -58,6 +58,21 @@ Full history, without a calculation start. Edges converted to pixels.
 - **Second visit, Taps mode:** the tap envelope keeps the bottom that the range tested at its start (153 px, the bottom of the marked zone). The 07:15 bar is a tap, and the breakout comes at 07:45, as labelled.
 - **Top edge:** the tap envelope ends at 377 px, 22 px (1.6 pips) below the top of the marked zone.
 
+### M4
+
+Full history, without a calculation start, default inputs. Both visits stay on the chart as past ranges.
+
+| Time (UTC) | Core mode | Taps mode |
+|---|---|---|
+| 2026-12-11 08:15 | r0 enters the ledger as BROKEN upward, Core 176 to 342 px | the same, Taps 155 to 381 px |
+| 2026-12-11 16:15 | REENTRY into r0 | the same |
+| 2026-12-11 16:30 | | ACCEPTED r0 |
+| 2026-12-11 18:15 | ACCEPTED r0 | |
+| 2026-12-14 07:45 | CONSUMED r0, cut at 08:00 | the same |
+
+- **r0:** drawn from 2026-12-10 21:00 to 2026-12-14 08:00, dotted once consumed. The second visit lies inside it.
+- **r2:** after its breakout it enters the ledger as BROKEN downward and UNTESTED: Core 257 to 377 px in Core mode, Taps 153 to 377 px in Taps mode.
+
 ## Open
 
-- **Former range:** from M4 on, r0 and r2 stay on the chart as former ranges. From M5 on, r2 should link to r0.
+- **Overlap:** from M5 on, r2 should link to r0.

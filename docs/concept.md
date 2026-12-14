@@ -373,7 +373,7 @@ A range enters its slot's ledger on CONFIRMED or on its quiet ending. Until then
 - insideRun and the sides seen since the end
 - up to two links with ov
 
-The layout is in 7.3.
+The layout is in 7.3. The record is built at the end of the range's end bar. Its relevance is UNTESTED, its cut time is na, and its seen sides start with the side on which it ended: the breakout side for BROKEN, the exit side for LEFT, and no side for DISSOLVED and STALE.
 
 ### 5.3 Relevance
 
@@ -393,11 +393,19 @@ Age counts slot bars since the last acceptance event. Acceptance events are:
 - every close that is the second or later consecutive close inside
 - a new link
 
-**Why:** a range stays relevant until price trades through it, and trading inside it renews it.
+Details:
+
+- **Order:** the relevance step runs on every counted bar, before the pending check (11.5). A range that ends on bar t is evaluated from bar t + 1 on.
+- **Per range:** first the inside test (insideRun, TESTED, ACCEPTED, acceptance events), then the seen sides and CONSUMED.
+- **Expiry** runs with retention at the end of the bar (3.1, step 7), so a link made on the same bar (step 6) renews a range before its age is tested.
+- **Events:** REENTRY, ACCEPTED, CONSUMED and EXPIRED are emitted only on the transition. If several ranges have the same event on one bar, the flag is set once.
+- **CONSUMED is final:** a consumed range has no further relevance changes and no acceptance events. Its cut time is the close time of the consuming bar, and it expires when its age exceeds the horizon.
+
+**Why:** a range stays relevant until price trades through it, and trading inside it renews it. A consumed range has been traded through on both sides, so trading inside it later says nothing about its value.
 
 ### 5.4 Retention
 
-Each slot keeps at most N_keep ended ranges (input, default 10, maximum 30). Expired records go first. Beyond N_keep, records are removed in this order: CONSUMED, then TESTED and ACCEPTED, then UNTESTED, each oldest end first. **Why:** an untested range is the one traders expect price to revisit.
+Each slot keeps at most N_keep ended ranges (input, default 10, maximum 30). Expired records go first. Beyond N_keep, records are removed in this order: CONSUMED, then TESTED and ACCEPTED, then UNTESTED, each oldest end first. Retention runs at the end of every bar, after a range that ended on that bar has entered the ledger. Removing a record sends no event. **Why:** an untested range is the one traders expect price to revisit.
 
 ## 6. Overlap and re-entry
 
@@ -763,7 +771,7 @@ Other helpers:
 
 ```
 fvrEngine(o, h, l, c, tOpen, tClose, m, k, bounds, startTime, tick, vFixed, nKeep, horizon,
-          exportAfter, debug, reset, tau = 0.25, ... every constant of section 9 with its default) =>
+          exportAfter, exportAll, debug, reset, tau = 0.25, ... every constant of section 9 with its default) =>
     // every bar, unconditionally
     var cnt = 0
     if reset: reinitialise all state                                   // harness only
@@ -792,12 +800,12 @@ fvrEngine(o, h, l, c, tOpen, tClose, m, k, bounds, startTime, tick, vFixed, nKee
         if status == FORMING: overlapStep
         prune; if status is FORMING or PENDING: rec := max(rec, dc)
     if counted: cnt += 1
-    if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory)
-        state := packState()                                             // native: state after t
+    if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory) or exportAll
+        state := packState()                                             // native: state after t; harness: every bar
     [28 per-bar fields of 7.3, with state as field 28]
 ```
 
-`clearCandidate(store)` resets the candidate. In debug mode, a candidate discarded by RESTART or CANCEL is first stored in the cancelled list. "Move" means reassigning `var` array references and giving the candidate fresh arrays. `endRange` appends the current range to the ledger with final index = idx and last acceptance = the breakout bar for BROKEN, otherwise idx. Prices, constants and reset are parameters, so one engine serves the chart, the requests and the harness.
+`clearCandidate(store)` resets the candidate. In debug mode, a candidate discarded by RESTART or CANCEL is first stored in the cancelled list. "Move" means reassigning `var` array references and giving the candidate fresh arrays. `endRange` appends the current range to the ledger with final index = idx and last acceptance = the breakout bar for BROKEN, otherwise idx. `exportAll` is for the harness only: it packs the state after every bar, so the ledger can be checked on any bar. Prices, constants and reset are parameters, so one engine serves the chart, the requests and the harness.
 
 ### 11.6 Snapshot and request sites
 
@@ -904,7 +912,7 @@ UDTs exist only on the chart side:
 
 ### 12.5 Synthetic cases and suites
 
-Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `gen(c_1..c_k)`: o = previous close, h = max(o, c) + 0.25 V, l = min(o, c) - 0.25 V. `zz(base, j, a) = base + a * V * (-1)^j`. The key events listed leave out IMPULSE, CANDIDATE, RESTART, CONFIRMED, EXCURSION, NOJOIN and DEFER unless named. The prefix's own events also occur.
+Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `gen(c_1..c_k)`: o = previous close, h = max(o, c) + 0.25 V, l = min(o, c) - 0.25 V. `zz(base, j, a) = base + a * V * (-1)^j`. The key events listed leave out IMPULSE, CANDIDATE, RESTART, CONFIRMED, EXCURSION, NOJOIN, DEFER, TAP_TOP and TAP_BOTTOM unless named. N_keep and the horizon have their defaults unless the case sets them. The prefix's own events also occur.
 
 | Case | Bars | Expected key events |
 |---|---|---|
@@ -930,6 +938,9 @@ Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `g
 | S20 Quiet continuation | #1-#29, 14 bars c_j = 1000 + 0.5 V j, 12 bars zz(1448.9, j, 0.3) | LEFT #37 upward, on the side of rDir (n = 18, Core 873 to 1000); the slot is in IMPULSE up with X = 1268 and O = 873, with no IMPULSE event; FORMING #49, s = #44, Core 1428.8 to 1469, taps 3/3 |
 | S21 Quiet reversal exit | #1-#29, 14 bars c_j = 1000 - 0.5 V j, 12 bars zz(551.1, j, 0.3) | LEFT #41 downward, against rDir (n = 22); the slot is IDLE; no candidate and no range in the pause |
 | S22 Tap edge | Core and Taps mode, #1-#28, gen(1030, 1045, 900, 880, 1040, 900, 880, 1045, 900, 880, 1085, 1090, 1095, 1100) | Both modes: BREAKOUT_UP #29, FAILED #31 (top tap with level 1045, pending), BREAKOUT_UP #33, FAILED #34 (top tap with level 1040: the tap edge moves from 1009 to 1045). Core mode: BREAKOUT_UP #36, FAILED #37, BREAKOUT_UP #39. Taps mode: #36 joins as a top tap; BREAKOUT_UP #39 from Taps 873 to 1045, n = 22, taps 5/3 |
+| S23 Consumed | #1-#65, gen(480, 600, 720, 840, 900, 950, 990, 1060) | BREAKOUT_UP #66 (r2, strong bar), confirmed #69; r1: REENTRY #70, ACCEPTED #71 (acceptance events #71 and #72), CONSUMED #73 with cut = close time of #73; r2 stays UNTESTED |
+| S24 Retention order | N_keep = 2, #1-#65, gen(480, 520, 560, 420, 300, 200, 100), 12 bars zz(80, j, 0.3), gen(230, 240, 250, 260) | BREAKOUT_UP #66 (r2), confirmed #69; r2: REENTRY #70, ACCEPTED #71, CONSUMED #72; FORMING #79 (r3, s = #74); BREAKOUT_UP #85, confirmed #88. On #88 the ledger would hold r1 (UNTESTED), r2 (CONSUMED) and r3: r2 is removed although r1 is older, so the ledger is r1, r3 |
+| S25 Expiry | horizon = 50, #1-#65, 16 bars zz(300, j, 0.3) | EXPIRED #81: r1's last acceptance event is its breakout bar #30, so its age reaches 51; the ledger is empty and r2 is still FORMING |
 
 **Sideways suites.** The prefix is #1-#13, followed by 300 gen bars. There are 30 seeds per suite, and run r uses seed x_0 = 104729 r.
 
@@ -1116,7 +1127,7 @@ Bit 16 is set from #59, so the text reads `15m forming, 18 bars, migrating up`. 
 
 | Item | Expected |
 |---|---|
-| r1 | BROKEN, UNTESTED, age 35; Core 873 to 1000; Taps 873 to 1009; taps 3/2; extended right |
+| r1 | BROKEN, UNTESTED, age 35 (last acceptance event #30, the breakout bar); Core 873 to 1000; Taps 873 to 1009; taps 3/2; only the down side seen; extended right. Full mode: age 33 (breakout #32), taps 3/3 |
 | r2 | FORMING, n = 18, Core 154 to 361, Full 134 to 397, Taps 152 to 361, taps 2/1, migrating up |
 | Candidate outlines | shown while candidates existed (#12, #14-#18, #38-#42, #44-#45, #48-#52); none at #65 |
 | Markers and alerts | diamond #19, triangle down #30, diamond #53; three alerts |
@@ -1232,7 +1243,7 @@ Full mode:
 | M2 Forming | phases to FORMING, Core, zone, NOJOIN, candidate and forming boxes, shift code | 12.6.1 to 12.6.3; 12.6.9 to #31; S7; S16 |
 | M3 Endings | record, gap guard, EXIT, pending, FAILED, CONFIRMED, LEFT with deferral, DISSOLVED, STALE; native alerts and markers | 12.6.4 to 12.6.7; 12.6.9 (#32 by impulse); S1 to S12, S14, S15, S17 to S19 (S3: no IMPULSE after LEFT); N1 to N3; T1 |
 | M3a Taps | tap counts, tap envelope, Taps boundary, maturity label and alert, quiet continuation | 12.6.14; S20 to S22; N1 to N3 in Core and Taps mode; T1; the second calibration case on the real chart (11.1) |
-| M4 Ledger | relevance, retention, export, renderer | 12.6.8; S11; budget with 30 kept |
+| M4 Ledger | relevance, retention, export, renderer | 12.6.8; S11, S23 to S25; budget with 30 kept |
 | M5 Overlap | links, bands, texts | S13; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
 | M6 Higher timeframes | validation, request sites with export, arrival, alerts, early warning | P3, P8, T2, T7 |
 | M7 Robustness | invariants, profiling | T3 to T6, T9; no invariant warning on 5 symbols × 3 timeframes |
@@ -1302,6 +1313,7 @@ Not adopted:
 - **A hard minimum tap count for alerts:** it would suppress the confirmed reference breakout. It is available as an opt-in filter.
 - **A volume profile (value area, point of control) as the range boundary:** on the second calibration case the 70% value area (by tick volume) was almost the same as the Core, so it did not reach the tested bottom edge either. A point-of-control line may follow later as a display option.
 - **A change of the unit V:** the breakout bar in question was 1.4 times the strong-bar threshold; the boundary, not the unit, was the cause.
+- **A volatility-expansion breakout test** (the mean true range of the last 4 bars at least twice that of the 20 to 50 bars before), parked. As a replacement for the strong-bar clause it moved the confirmed reference breakout from #30 to #37 at the real V, because the sell-off ran with bars of normal size. On six markets at 15m it added little to the impulse clause: about 10% more breakouts than the impulse clause alone, and 41% of the added ones failed. Follow-through after 8 bars was the same for every variant.
 
 ## Decisions
 
