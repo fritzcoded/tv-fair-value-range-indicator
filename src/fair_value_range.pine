@@ -2,8 +2,8 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Status: milestone M2 (impulses, candidates, forming ranges with Core, Full, acceptance zone and shift code).
-// Breakouts and quiet endings follow in M3, the ledger of ended ranges in M4, overlaps in M5, higher timeframes in M6.
+// Status: milestone M3 (impulses, candidates, forming ranges, breakouts with pending, failed and confirmed results,
+// quiet endings, native alerts and markers). The ledger of ended ranges follows in M4, overlaps in M5, higher timeframes in M6.
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -26,6 +26,13 @@ float FVR_COV_SHARE       = 0.25    // coverage share of the Core threshold (§3
 float FVR_PEAK_FACTOR     = 0.5     // peak factor of the Core threshold (§3.3)
 float FVR_DENSITY_DIV     = 8.0     // density floor: peak coverage of at least n/8 from n >= 2M (§3.3)
 float FVR_ZONE_CORE       = 1.25    // acceptance zone: at most 1.25 V_r beyond the Core (§3.4)
+float FVR_STRONG_BAR      = 1.5     // strong breakout bar: at least 1.5 V_r and above the range record (§4.1)
+float FVR_GAP_OPEN        = 0.5     // gap guard: an opening gap above 0.5 V_r ... (§4.1)
+float FVR_GAP_BODY        = 1.0     // ... needs a body of at least 1.0 V_r (§4.1)
+int   FVR_PENDING_BARS    = 3       // a breakout is confirmed after 3 bars (§4.3)
+int   FVR_EXIT_BARS       = 8       // exit window after a strong-bar breakout (§3.2)
+int   FVR_MAX_JOINED      = 300     // a range is STALE at 300 joined bars ... (§3.2)
+int   FVR_MAX_AGE         = 600     // ... or 600 slot bars (§3.2)
 
 // ---- Codes (concept §11.3) ----
 int FVR_PH_WARMUP    = 0
@@ -34,16 +41,29 @@ int FVR_PH_IMPULSE   = 2
 int FVR_PH_CANDIDATE = 3
 int FVR_PH_FORMING   = 4
 int FVR_PH_EXIT      = 5
-int FVR_ST_NONE      = 0
-int FVR_ST_FORMING   = 1
-int FVR_EV_IMPULSE   = 1
-int FVR_EV_CANDIDATE = 2
-int FVR_EV_RESTART   = 4
-int FVR_EV_CANCEL    = 8
-int FVR_EV_FORMING   = 16
-int FVR_EV_EXCURSION = 1024
-int FVR_EV_DISSOLVED = 4096
-int FVR_EV_NOJOIN    = 16384
+int FVR_ST_NONE       = 0
+int FVR_ST_FORMING    = 1
+int FVR_ST_PENDING    = 2
+int FVR_ST_BROKEN     = 3
+int FVR_ST_LEFT       = 4
+int FVR_ST_DISSOLVED  = 5
+int FVR_ST_STALE      = 6
+int FVR_EV_IMPULSE       = 1
+int FVR_EV_CANDIDATE     = 2
+int FVR_EV_RESTART       = 4
+int FVR_EV_CANCEL        = 8
+int FVR_EV_FORMING       = 16
+int FVR_EV_BREAKOUT_UP   = 32
+int FVR_EV_BREAKOUT_DOWN = 64
+int FVR_EV_BO_IMPULSE    = 128
+int FVR_EV_FAILED        = 256
+int FVR_EV_CONFIRMED     = 512
+int FVR_EV_EXCURSION     = 1024
+int FVR_EV_LEFT          = 2048
+int FVR_EV_DISSOLVED     = 4096
+int FVR_EV_STALE         = 8192
+int FVR_EV_NOJOIN        = 16384
+int FVR_EV_DEFER         = 32768
 int FVR_SHIFT_MIG_UP   = 16
 int FVR_SHIFT_MIG_DOWN = 32
 int FVR_SHIFT_OTHER    = 64
@@ -69,14 +89,20 @@ int FVR_DBG_K_N       = 13
 int FVR_DBG_K_START   = 14
 int FVR_DBG_K_CBOT    = 15
 int FVR_DBG_K_CTOP    = 16
+int FVR_DBG_REC       = 17
 
 // ---- Engine helpers (concept §11.4) ----
 
-// Event flags are summed; this tests one flag.
+// @function Tests one flag in a sum of flags (event flags, shift bits).
+// @param x The sum of flags.
+// @param f The flag, a power of two.
+// @returns true if f is set in x.
 fvrHasFlag(int x, int f) =>
     math.floor(x / f) % 2 == 1
 
-// Nearest-rank median: the ceil(m/2)-th smallest of the m values. Returns na for an empty array.
+// @function Nearest-rank median: the ceil(m/2)-th smallest of the m values. The input is not changed.
+// @param values The values, in any order.
+// @returns The median, or na for an empty array.
 fvrMedian(array<float> values) =>
     float result = na
     int m = array.size(values)
@@ -86,12 +112,17 @@ fvrMedian(array<float> values) =>
         result := array.get(sorted, math.ceil(m / 2.0) - 1)
     result
 
-// Nearest-rank median of an array that is already sorted ascending.
+// @function Nearest-rank median of an array that is already sorted ascending.
+// @param a The values, sorted ascending.
+// @returns The median, or na for an empty array.
 fvrMedianSorted(array<float> a) =>
     int m = array.size(a)
     m > 0 ? array.get(a, math.ceil(m / 2.0) - 1) : na
 
-// First index with a[i] >= x, binary search on an ascending array.
+// @function Binary search on an ascending array: the first index with a[i] >= x.
+// @param a The values, sorted ascending.
+// @param x The value to find.
+// @returns An index from 0 to size(a); size(a) if every value is below x.
 fvrLowerBound(array<float> a, float x) =>
     int lo = 0
     int hi = array.size(a)
@@ -103,7 +134,10 @@ fvrLowerBound(array<float> a, float x) =>
             hi := mid
     lo
 
-// First index with a[i] > x, binary search on an ascending array.
+// @function Binary search on an ascending array: the first index with a[i] > x.
+// @param a The values, sorted ascending.
+// @param x The value to find.
+// @returns An index from 0 to size(a); size(a) if no value is above x.
 fvrUpperBound(array<float> a, float x) =>
     int lo = 0
     int hi = array.size(a)
@@ -115,21 +149,35 @@ fvrUpperBound(array<float> a, float x) =>
             hi := mid
     lo
 
+// @function Inserts a value into an ascending array and keeps it sorted. Equal values go after the existing ones.
+// @param a The values, sorted ascending. Changed in place.
+// @param x The value to insert.
 fvrSortedInsert(array<float> a, float x) =>
     array.insert(a, fvrUpperBound(a, x), x)
 
-// Appends a value and keeps only the last maxSize values.
+// @function Appends a value and keeps only the last maxSize values (a sliding window, oldest first).
+// @param a The window. Changed in place.
+// @param x The value to append.
+// @param maxSize The window length.
 fvrPushWindow(array<int> a, int x, int maxSize) =>
     array.push(a, x)
     while array.size(a) > maxSize
         array.shift(a)
 
-// V_r (§1.2): at least V, and at least 0.6 times the median TR of the bars joined before this bar.
+// @function The range unit V_r (concept §1.2): at least V, and at least 0.6 times the median TR of the joined bars.
+// @param v The volatility unit V of this bar.
+// @param sortedTr The true ranges of the bars joined before this bar, sorted ascending.
+// @returns V_r; V itself while no bar has joined.
 fvrUnitR(float v, array<float> sortedTr) =>
     array.size(sortedTr) > 0 ? math.max(v, FVR_VR_FLOOR * fvrMedianSorted(sortedTr)) : v
 
-// Core (§3.3) from the sorted body lows and highs of the joined bars.
-// cov(p) = bodies with low <= p minus bodies with high < p. Returns [cBot, cTop, peak coverage]; the Core is na if empty.
+// @function The Core (concept §3.3) from the body lows and highs of the joined bars.
+// cov(p) is the number of bodies containing price p: bodies with low <= p minus bodies with high < p.
+// @param lo The body lows, sorted ascending.
+// @param hi The body highs, sorted ascending.
+// @param share The coverage share (0.25): the threshold is at most ceil(share * n).
+// @param peakF The peak factor (0.5): the threshold is at most ceil(peakF * peak coverage).
+// @returns [cBot, cTop, peak coverage]. cBot and cTop are na if the Core is empty.
 fvrCoverageCore(array<float> lo, array<float> hi, float share, float peakF) =>
     int n = array.size(lo)
     int peak = 0
@@ -152,7 +200,10 @@ fvrCoverageCore(array<float> lo, array<float> hi, float share, float peakF) =>
                 break
     [bot, top, peak]
 
-// Midline crossings of a candidate's closes in bar order (§3.2). sgn(x) is +1 for x >= 0, else -1.
+// @function Midline crossings of a candidate's closes (concept §3.2). The midline is halfway between the highest
+// and the lowest close; sgn(x) is +1 for x >= 0, else -1.
+// @param closes The candidate's closes in bar order.
+// @returns The number of sign changes of close - midline from one bar to the next.
 fvrCrossings(array<float> closes) =>
     int n = array.size(closes)
     int cross = 0
@@ -165,8 +216,14 @@ fvrCrossings(array<float> closes) =>
                 cross += 1
     cross
 
-// Migration test (§3.5). R is the Core of the last m joined bodies (bar order), E the committed Core after joined bar n - m.
-// Returns 16 (migrating up), 32 (migrating down) or 0.
+// @function Migration test (concept §3.5). R is the Core of the last m joined bodies, E the committed Core after
+// joined bar n - m. The range migrates if less than half of R's height lies inside E.
+// @param sqLo The body lows of the joined bars, in bar order.
+// @param sqHi The body highs of the joined bars, in bar order.
+// @param m The minimum range bars M.
+// @param eB The bottom of E.
+// @param eT The top of E.
+// @returns 16 (migrating up), 32 (migrating down) or 0.
 fvrMigration(array<float> sqLo, array<float> sqHi, int m, float eB, float eT) =>
     int bits = 0
     int n = array.size(sqLo)
@@ -188,9 +245,13 @@ fvrMigration(array<float> sqLo, array<float> sqHi, int m, float eB, float eT) =>
                 bits := (rB + rT) / 2 > (eB + eT) / 2 ? FVR_SHIFT_MIG_UP : FVR_SHIFT_MIG_DOWN
     bits
 
-// Impulse scan (§2.1). cw holds the closes c_t, c_{t-1}, ..., c_{t-8}; an na entry ends the scan.
-// The scan takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
-// Returns [direction (+1, -1 or 0), window length N*, origin close O].
+// @function Impulse scan (concept §2.1) over the windows N = 1 to 8 of the closes window.
+// It takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
+// @param cw The closes c_t, c_{t-1}, ..., c_{t-8}. An na entry ends the scan.
+// @param u The unit U, either V or V_r.
+// @param k The impulse size K.
+// @param eff The minimum efficiency ER (0.6).
+// @returns [direction (+1, -1 or 0), window length N*, origin close O].
 fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
     int dir = 0
     int nStar = 0
@@ -220,30 +281,65 @@ fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
                 origin := cn
     [dir, nStar, origin]
 
-// State array (§7.3): header, the current range record while it is FORMING, then the debug tail (empty in M2).
-fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift) =>
-    bool hasRange = rStatus == FVR_ST_FORMING
+// @function Packs the state array (concept §7.3): the 12-float header, the current range record while it is
+// FORMING or PENDING, then the debug tail (empty until M4).
+// @param version The open time of the last processed bar.
+// @param phase The slot phase.
+// @param d The impulse direction.
+// @param x The impulse extreme X.
+// @param org The impulse origin O.
+// @param kStart The candidate's start time.
+// @param kEnd The close time of the candidate's last bar.
+// @param kLo The candidate's lowest low.
+// @param kHi The candidate's highest high.
+// @param kN The candidate's bar count.
+// @param warm The remaining warm-up bars.
+// @param rStatus The current range's status.
+// @param rKey The current range's key (open time of its first bar).
+// @param rEnd The close time of its last joined bar.
+// @param rDir The direction of the impulse that built it.
+// @param rBoDir The breakout direction, 0 if none.
+// @param rBoKind The breakout kind: 1 strong bar, 2 impulse, 0 none.
+// @param rCB The Core bottom.
+// @param rCT The Core top.
+// @param rFB The Full bottom.
+// @param rFT The Full top.
+// @param rVR The range unit V_r.
+// @param rN The joined bar count.
+// @param rShift The last shift code.
+// @returns The state array.
+fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift) =>
+    bool hasRange = rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
     array<float> st = array.from(float(version), float(phase), float(d), x, org, float(kStart), float(kEnd), kLo, kHi, float(kN), float(warm), hasRange ? 1.0 : 0.0)
     if hasRange
         // key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift,
         // final index, last acceptance index, insideRun, seen, link1 key, ov, link2 key, ov
-        array<float> rec = array.from(float(rKey), float(rEnd), float(na), float(rStatus), 0.0, float(rDir), 0.0, 0.0, rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(na), float(na), 0.0, 0.0, float(na), float(na), float(na), float(na))
+        array<float> rec = array.from(float(rKey), float(rEnd), float(na), float(rStatus), 0.0, float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(na), float(na), 0.0, 0.0, float(na), float(na), float(na), float(na))
         array.concat(st, rec)
     array.push(st, 0.0)
     st
 
 // ---- Engine (concept §11.5) ----
-// M2 scope: units, impulses, candidates and forming ranges (phases IDLE, IMPULSE, CANDIDATE, FORMING; FORMING
-// rules 2, 4 and 5 of §3.2, including DISSOLVED). Breakouts, LEFT, STALE and EXIT follow in M3.
+// @function The engine of one timeframe slot (concept §11.5): a deterministic state machine over the slot's confirmed bars.
+// M3 scope: sections 1 to 4 (units, impulses, candidates, forming, breakouts, pending, quiet endings). Ended ranges
+// are dropped on the next bar; the ledger (section 5) follows in M4.
 // Call it unconditionally on every bar of its slot. barstate flags decide only when the state is exported.
-//   o, h, l, c    the slot bar's prices            tOpen, tClose  the slot bar's open and close time
-//   m, k          minimum range bars M, impulse size K
-//   useFull       true: Full is the active boundary; false: Core
-//   startTime     Calculation start; earlier bars are not counted
-//   tick          the symbol's tick size           vFixed     fixed V for the harness, na otherwise
-//   exportAfter   true for the native call (state after the bar), false for request sites (state after t-1)
-//   reset         harness only: reinitialise all state on this bar
-// Returns the 24 per-bar fields of §7.3 and the debug vector (field 25).
+// @param o The slot bar's open.
+// @param h The slot bar's high.
+// @param l The slot bar's low.
+// @param c The slot bar's close. Bars with an na close are not counted.
+// @param tOpen The slot bar's open time.
+// @param tClose The slot bar's close time.
+// @param m The minimum range bars M.
+// @param k The impulse size K.
+// @param useFull true: Full is the active boundary; false: Core.
+// @param startTime The calculation start. Earlier bars are not counted.
+// @param tick The symbol's tick size.
+// @param vFixed A fixed V for the harness; na for the expanding median.
+// @param exportAfter true for the native call (state after the bar), false for request sites (state after t-1).
+// @param reset Harness only: reinitialise all state on this bar.
+// @returns The 24 per-bar fields of §7.3 and the debug vector (field 25). On the bar a range ends, the range fields
+// show that range with its final status; from the next bar on they are empty.
 fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, float k, bool useFull, int startTime, float tick, float vFixed, bool exportAfter, bool reset) =>
     // State: var scalars and var arrays only (§11.5).
     var int cnt = 0
@@ -253,12 +349,15 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int d = 0
     var float x = na
     var float org = na
+    var int exN = 0
     // Candidate
     var int kStart = na
     var int kEnd = na
+    var int kSIdx = na
     var int kN = 0
     var float kC0 = na
     var float kPath = 0.0
+    var float kRec = 0.0
     var float kLo = na
     var float kHi = na
     var array<float> kCl = array.new<float>()
@@ -271,10 +370,17 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int rKey = na
     var int rStatus = FVR_ST_NONE
     var int rDir = 0
+    var int rBoDir = 0
+    var int rBoKind = 0
+    var int rPendK = 0
     var int rN = 0
     var int rNForm = 0
+    var int rSIdx = na
+    var int rLastIdx = na
+    var float rLastC = na
     var int rEnd = na
     var int rShift = 0
+    var float rRec = 0.0
     var float rCB = na
     var float rCT = na
     var float rFB = na
@@ -296,6 +402,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         d := 0
         x := na
         org := na
+        exN := 0
         kN := 0
         kStart := na
         kEnd := na
@@ -309,6 +416,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         rKey := na
         rN := 0
         rShift := 0
+        rBoDir := 0
+        rBoKind := 0
         array.clear(rBLo)
         array.clear(rBHi)
         array.clear(rTr)
@@ -321,7 +430,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
     bool counted = not na(c) and tOpen >= startTime
     float c1 = c[1]
+    int idx = cnt
     float tr = not counted ? na : (cnt == 0 or na(c1)) ? h - l : math.max(h, c1) - math.min(l, c1)
+    float dc = not counted or cnt == 0 or na(c1) ? 0.0 : math.abs(c - c1)
     float v = not na(vFixed) ? vFixed : array.size(trWin) >= FVR_V_MIN_BARS ? math.max(fvrMedian(trWin), FVR_V_FLOOR_TICKS * tick) : na
     array<float> cw = array.from(c, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8])
     if cnt < FVR_IMPULSE_WINDOW
@@ -337,9 +448,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Request sites export the state after t-1, packed before this bar is processed (§7.2).
     array<float> state = na
     if not exportAfter and barstate.islast
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rCB, rCT, rFB, rFT, rVR, rN, rShift)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift)
 
-    // ---- Phase rules (§3.1, §3.2) ----
     int ev = 0
     int shift = 0
     float vRbar = na
@@ -351,20 +461,66 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     float kCB = na
     float kCT = na
     if counted
+        // A range that ended on the previous bar leaves the engine (the ledger follows in M4).
+        if rStatus >= FVR_ST_BROKEN
+            rStatus := FVR_ST_NONE
+            rKey := na
+            rN := 0
+            rShift := 0
+            rBoDir := 0
+            rBoKind := 0
+            rCB := na
+            rCT := na
+            rFB := na
+            rFT := na
+            rVR := na
+        // Step 2: warm-up (§3.1).
         if phase == FVR_PH_WARMUP and not na(v)
             phase := FVR_PH_IDLE
-        // V_r of the candidate or range, from V_t and the TR sample committed after t-1 (§1.2).
-        if phase == FVR_PH_CANDIDATE
-            vRbar := fvrUnitR(v, kTr)
-        else if phase == FVR_PH_FORMING
-            vRbar := fvrUnitR(v, rTr)
-        if phase == FVR_PH_IMPULSE or phase == FVR_PH_CANDIDATE
-            float span = math.abs(x - org)
-            retr := span > 0 ? math.max(0.0, d * (x - c)) / span : 0.0
+        bool live = phase != FVR_PH_WARMUP
         bool startCand = false
         bool joinCand = false
         bool clearCand = false
-        if phase == FVR_PH_IDLE
+        // Step 4: pending check (§4.3), with the frozen edges.
+        if live and rStatus == FVR_ST_PENDING
+            rPendK += 1
+            float pB = useFull ? rFB : rCB
+            float pT = useFull ? rFT : rCT
+            bool back = rBoDir < 0 ? c >= pB : c <= pT
+            if back
+                ev += FVR_EV_FAILED
+                // boDir and boKind keep the failed breakout, for the FAILED alert; the next breakout replaces them.
+                rStatus := FVR_ST_FORMING
+                phase := FVR_PH_FORMING
+                d := rDir
+                clearCand := true
+                array.clear(exWin)
+            else if rPendK >= FVR_PENDING_BARS
+                ev += FVR_EV_CONFIRMED
+                rStatus := FVR_ST_BROKEN
+        if live and clearCand
+            kN := 0
+            kStart := na
+            kEnd := na
+            array.clear(kCl)
+            array.clear(kBLo)
+            array.clear(kBHi)
+            array.clear(kTr)
+            array.clear(kSqL)
+            array.clear(kSqH)
+            clearCand := false
+        // V_r of the candidate or range, from V_t and the TR sample committed after t-1 (§1.2).
+        if live and phase == FVR_PH_CANDIDATE
+            vRbar := fvrUnitR(v, kTr)
+        else if live and phase == FVR_PH_FORMING
+            vRbar := fvrUnitR(v, rTr)
+        if live and (phase == FVR_PH_IMPULSE or phase == FVR_PH_CANDIDATE)
+            float span = math.abs(x - org)
+            retr := span > 0 ? math.max(0.0, d * (x - c)) / span : 0.0
+        // Step 5: phase rules (§3.2).
+        if not live
+            ev += 0
+        else if phase == FVR_PH_IDLE
             if sDir != 0
                 phase := FVR_PH_IMPULSE
                 d := sDir
@@ -386,6 +542,21 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 phase := FVR_PH_CANDIDATE
                 ev += FVR_EV_CANDIDATE
                 startCand := true
+        else if phase == FVR_PH_EXIT
+            exN += 1
+            if sDir == d
+                phase := FVR_PH_IMPULSE
+                x := c
+                ev += FVR_EV_IMPULSE
+            else if sDir == -d
+                phase := FVR_PH_IMPULSE
+                d := -d
+                org := sOrigin
+                x := c
+                ev += FVR_EV_IMPULSE
+            else if exN >= FVR_EXIT_BARS
+                phase := FVR_PH_IDLE
+                ev += FVR_EV_CANCEL
         else if phase == FVR_PH_CANDIDATE
             [oDir, oN, oOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
             if d * (c - x) >= FVR_TAU * v
@@ -414,16 +585,68 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             float tE = useFull ? rFT : rCT
             zLo := math.max(rFB - FVR_TAU * vRbar, rCB - FVR_ZONE_CORE * vRbar)
             zHi := math.min(rFT + FVR_TAU * vRbar, rCT + FVR_ZONE_CORE * vRbar)
-            if c > math.max(zHi, tE + FVR_TAU * vRbar) or c < math.min(zLo, bE - FVR_TAU * vRbar)
-                // Rule 2: excursion; the bar does not join. LEFT follows in M3.
+            // Rule 1: breakout (§4.1), against the edges committed after t-1.
+            int sigma = c >= tE + FVR_TAU * vRbar ? 1 : c <= bE - FVR_TAU * vRbar ? -1 : 0
+            bool brk = false
+            bool strong = false
+            if sigma != 0 and not na(c1)
+                bool eligible = sigma * (o - c1) <= FVR_GAP_OPEN * vRbar or sigma * (c - o) >= FVR_GAP_BODY * vRbar
+                strong := eligible and sigma * (c - c1) >= FVR_STRONG_BAR * vRbar and sigma * (c - (h + l) / 2) >= 0 and sigma * (c - c1) > rRec
+                brk := strong
+                if eligible and not strong
+                    [bDir, bN, bOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
+                    brk := bDir == sigma
+            if brk
+                // §4.2: the range freezes at the values after t-1 and becomes PENDING; the next cycle starts.
+                ev += sigma > 0 ? FVR_EV_BREAKOUT_UP : FVR_EV_BREAKOUT_DOWN
+                rStatus := FVR_ST_PENDING
+                rBoDir := sigma
+                rBoKind := strong ? 1 : 2
+                rPendK := 0
+                x := c
+                org := sigma > 0 ? bE : tE
+                d := sigma
+                if not strong
+                    ev += FVR_EV_BO_IMPULSE
+                    phase := FVR_PH_IMPULSE
+                else if sDir == sigma
+                    ev += FVR_EV_IMPULSE
+                    phase := FVR_PH_IMPULSE
+                else
+                    phase := FVR_PH_EXIT
+                    exN := 0
+            else if c > math.max(zHi, tE + FVR_TAU * vRbar) or c < math.min(zLo, bE - FVR_TAU * vRbar)
+                // Rule 2: excursion; the bar does not join. LEFT after M excursions in the last 2M bars, unless deferred.
                 ev += FVR_EV_EXCURSION
                 fvrPushWindow(exWin, 1, 2 * m)
+                if array.sum(exWin) >= m
+                    int side = c > tE ? 1 : -1
+                    int lag = idx - rLastIdx
+                    bool defer = false
+                    if lag < FVR_IMPULSE_WINDOW
+                        float path = 0.0
+                        for i = 0 to lag - 1
+                            path += math.abs(array.get(cw, i) - array.get(cw, i + 1))
+                        float er = path > 0 ? math.abs(c - rLastC) / path : 0.0
+                        float k8 = math.max(k, 2.0 * k / 3.0 * math.sqrt(FVR_IMPULSE_WINDOW))
+                        defer := side * (c - rLastC) >= lag * k8 * vRbar / FVR_IMPULSE_WINDOW and er >= FVR_IMPULSE_EFF
+                    if defer
+                        ev += FVR_EV_DEFER
+                    else
+                        ev += FVR_EV_LEFT
+                        rStatus := FVR_ST_LEFT
+                        phase := FVR_PH_IDLE
+            else if rN >= FVR_MAX_JOINED or idx - rSIdx + 1 >= FVR_MAX_AGE
+                // Rule 3: the range is too old.
+                ev += FVR_EV_STALE
+                rStatus := FVR_ST_STALE
+                phase := FVR_PH_IDLE
             else if c < zLo or c > zHi
                 // Rule 4: outside the zone but not beyond the edge (Full mode only).
                 ev += FVR_EV_NOJOIN
                 fvrPushWindow(exWin, 0, 2 * m)
             else
-                // Rule 5: the bar joins, unless the Core would be empty or too thin (DISSOLVED).
+                // Rule 5: the bar joins, unless the Core would be empty or too thin (DISSOLVED, edges of t-1).
                 float bLo = math.min(o, c)
                 float bHi = math.max(o, c)
                 fvrSortedInsert(rBLo, bLo)
@@ -432,23 +655,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 int nNew = rN + 1
                 if na(cb) or (nNew >= 2 * m and pk < math.ceil(nNew / FVR_DENSITY_DIV))
                     ev += FVR_EV_DISSOLVED
+                    rStatus := FVR_ST_DISSOLVED
                     phase := FVR_PH_IDLE
-                    rStatus := FVR_ST_NONE
-                    rKey := na
-                    rN := 0
-                    rShift := 0
-                    rCB := na
-                    rCT := na
-                    rFB := na
-                    rFT := na
-                    array.clear(rBLo)
-                    array.clear(rBHi)
-                    array.clear(rTr)
-                    array.clear(rSqL)
-                    array.clear(rSqH)
-                    array.clear(rHistB)
-                    array.clear(rHistT)
-                    array.clear(exWin)
                 else
                     float nFB = math.min(rFB, l)
                     float nFT = math.max(rFT, h)
@@ -469,6 +677,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rFB := nFB
                     rFT := nFT
                     rEnd := tClose
+                    rLastIdx := idx
+                    rLastC := c
                     array.push(rHistB, cb)
                     array.push(rHistT, ct)
                     if rN >= 2 * m and rN - m >= rNForm
@@ -493,8 +703,10 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             if startCand
                 kN := 0
                 kStart := tOpen
+                kSIdx := idx
                 kC0 := c
                 kPath := 0.0
+                kRec := dc
                 kLo := l
                 kHi := h
                 array.clear(kCl)
@@ -504,7 +716,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 array.clear(kSqL)
                 array.clear(kSqH)
             else
-                kPath += math.abs(c - c1)
+                kPath += dc
+                kRec := math.max(kRec, dc)
                 kLo := math.min(kLo, l)
                 kHi := math.max(kHi, h)
             kN += 1
@@ -523,17 +736,23 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             cross := fvrCrossings(kCl)
             if joinCand
                 bool coreOk = not na(cb) and not na(ct) and ct - cb >= FVR_MIN_CORE_TICKS * tick
-                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS
+                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING
                     // Rule 5: FORMING. The candidate's arrays become the range's arrays.
                     phase := FVR_PH_FORMING
                     ev += FVR_EV_FORMING
                     rKey := kStart
                     rStatus := FVR_ST_FORMING
                     rDir := d
+                    rBoDir := 0
+                    rBoKind := 0
                     rN := kN
                     rNForm := kN
+                    rSIdx := kSIdx
+                    rLastIdx := idx
+                    rLastC := c
                     rEnd := kEnd
                     rShift := 0
+                    rRec := kRec
                     rCB := cb
                     rCT := ct
                     rFB := kLo
@@ -569,6 +788,19 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     array.clear(kTr)
                     array.clear(kSqL)
                     array.clear(kSqH)
+        // A range that ended frees its arrays now; its scalars stay visible on this bar.
+        if rStatus >= FVR_ST_BROKEN
+            array.clear(rBLo)
+            array.clear(rBHi)
+            array.clear(rTr)
+            array.clear(rSqL)
+            array.clear(rSqH)
+            array.clear(rHistB)
+            array.clear(rHistT)
+            array.clear(exWin)
+        // Step 7: the range record rec covers every bar since s (§4.1).
+        if rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
+            rRec := math.max(rRec, dc)
 
     // Bar t joins the V window only after V_t has been taken (§1.2).
     if counted
@@ -579,19 +811,21 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         lastT := tOpen
     // The native call exports the state after this bar (§7.2).
     if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory)
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rCB, rCT, rFB, rFT, rVR, rN, rShift)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift)
 
     bool hasRange = rStatus != FVR_ST_NONE
-    array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT)
-    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, 0, 0, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, int(na), float(na), warm, state, dbg]
+    array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT, rRec)
+    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, int(na), float(na), warm, state, dbg]
 
 // ==== ENGINE END ====
 
-// ---- Inputs (concept §9; M2 subset) ----
+// ---- Inputs (concept §9; M3 subset) ----
 string iBounds    = input.string("Core", "Boundaries", options = ["Core", "Full"], tooltip = "Core: the zone where most candle bodies of the range lie. Full: from the lowest low to the highest high of the range.")
 float  iK         = input.float(3.0, "Impulse size (K)", minval = 2.0, maxval = 6.0, step = 0.25, tooltip = "One-bar impulse threshold in units of V, the median true range of the last 100 bars.")
 int    iM         = input.int(6, "Minimum range bars (M)", minval = 4, maxval = 30, tooltip = "A range forms after at least this many bars of sideways trading after an impulse.")
 color  iColor1    = input.color(#2962FF, "Timeframe 1 colour")
+bool   iAlertForm = input.bool(true, "Alert: range forming", tooltip = "Sends an alert when a range forms. Create one TradingView alert with the condition \"Any alert() function call\".")
+bool   iAlertBo   = input.bool(true, "Alert: breakout", tooltip = "Sends an alert when a range breaks out, and when a breakout fails because the close returns inside the range within 3 bars.")
 bool   iShowCand  = input.bool(true, "Show candidates", tooltip = "Draws a faint outline while bars after an impulse are being tested as a range.")
 bool   iShowOther = input.bool(false, "Show other boundary", tooltip = "Outlines the boundary that is not selected above.")
 bool   iUseStart  = input.bool(false, "Calculation start", inline = "start", tooltip = "Bars before this time are ignored. Use it to get the same ranges on charts with different loaded history.")
@@ -601,24 +835,33 @@ bool   iDebug     = input.bool(false, "Debug mode", tooltip = "Shows the engine'
 bool useFull = iBounds == "Full"
 
 // ---- Helpers (chart side) ----
+// @function The slot label of concept §8.4: 15m, 1H, 4H, 1D, 1W, 1M.
+// @param tf A timeframe string, such as timeframe.period.
+// @returns The label.
 fvrTfLabel(string tf) =>
-    int sec = timeframe.in_seconds(tf)
+    string unit = str.substring(tf, str.length(tf) - 1)
     string s = tf
-    if sec < 60
-        s := str.tostring(sec) + "s"
-    else if sec < 3600
-        s := str.tostring(sec / 60) + "m"
-    else if sec < 86400 and sec % 3600 == 0
-        s := str.tostring(sec / 3600) + "h"
-    else if sec < 86400
-        s := str.tostring(sec / 60) + "m"
-    else
+    if unit == "D" or unit == "W" or unit == "M"
         s := str.length(tf) == 1 ? "1" + tf : tf
+    else
+        int sec = timeframe.in_seconds(tf)
+        if sec < 60
+            s := str.tostring(sec) + "s"
+        else if sec < 3600 or sec % 3600 != 0
+            s := str.tostring(sec / 60) + "m"
+        else
+            s := str.tostring(sec / 3600) + "H"
     s
 
+// @function The name of a phase, for the debug output.
+// @param p The phase code (FVR_PH_*).
+// @returns The name, or "?" for an unknown code.
 fvrPhaseName(int p) =>
     p == FVR_PH_WARMUP ? "warm-up" : p == FVR_PH_IDLE ? "idle" : p == FVR_PH_IMPULSE ? "impulse" : p == FVR_PH_CANDIDATE ? "candidate" : p == FVR_PH_FORMING ? "forming" : p == FVR_PH_EXIT ? "exit" : "?"
 
+// @function The names of all event flags set in an event sum, for the debug output.
+// @param ev The event flags of one bar (FVR_EV_*).
+// @returns The names, separated by spaces.
 fvrEventNames(int ev) =>
     string s = ""
     s += fvrHasFlag(ev, FVR_EV_IMPULSE) ? " IMPULSE" : ""
@@ -626,16 +869,24 @@ fvrEventNames(int ev) =>
     s += fvrHasFlag(ev, FVR_EV_RESTART) ? " RESTART" : ""
     s += fvrHasFlag(ev, FVR_EV_CANCEL) ? " CANCEL" : ""
     s += fvrHasFlag(ev, FVR_EV_FORMING) ? " FORMING" : ""
+    s += fvrHasFlag(ev, FVR_EV_BREAKOUT_UP) ? " BREAKOUT_UP" : ""
+    s += fvrHasFlag(ev, FVR_EV_BREAKOUT_DOWN) ? " BREAKOUT_DOWN" : ""
+    s += fvrHasFlag(ev, FVR_EV_BO_IMPULSE) ? " BO_IMPULSE" : ""
+    s += fvrHasFlag(ev, FVR_EV_FAILED) ? " FAILED" : ""
+    s += fvrHasFlag(ev, FVR_EV_CONFIRMED) ? " CONFIRMED" : ""
     s += fvrHasFlag(ev, FVR_EV_EXCURSION) ? " EXCURSION" : ""
+    s += fvrHasFlag(ev, FVR_EV_LEFT) ? " LEFT" : ""
     s += fvrHasFlag(ev, FVR_EV_DISSOLVED) ? " DISSOLVED" : ""
+    s += fvrHasFlag(ev, FVR_EV_STALE) ? " STALE" : ""
     s += fvrHasFlag(ev, FVR_EV_NOJOIN) ? " NOJOIN" : ""
+    s += fvrHasFlag(ev, FVR_EV_DEFER) ? " DEFER" : ""
     str.trim(s)
 
 // ---- Native engine (concept §7.2) ----
 int startTime = iUseStart ? iStart : 0
 [eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, useFull, startTime, syminfo.mintick, na, true, false)
 
-// ---- Renderer (concept §10.1; M2: candidate and forming range of slot 1) ----
+// ---- Renderer (concept §10.1; M3: candidate and current range of slot 1) ----
 // Draws only from the exported state, only in confirmed executions and only when the state version changes.
 var int firstTime = time
 var float rendered = 0
@@ -644,11 +895,19 @@ var box rangeBox = box.new(na, na, na, na, xloc = xloc.bar_time, border_color = 
 var box otherBox = box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100))
 string tfText = fvrTfLabel(timeframe.period)
 
+// @function Hides a pooled box by clearing its corners and text.
+// @param b The box.
 fvrHide(box b) =>
     box.set_lefttop(b, na, na)
     box.set_rightbottom(b, na, na)
     box.set_text(b, "")
 
+// @function Moves a pooled box. The left edge is clamped to the first chart bar (concept §10.1, probe P5).
+// @param b The box.
+// @param left The left edge time.
+// @param right The right edge time.
+// @param top The top price.
+// @param bottom The bottom price.
 fvrPlace(box b, int left, int right, float top, float bottom) =>
     box.set_lefttop(b, math.max(left, firstTime), top)
     box.set_rightbottom(b, right, bottom)
@@ -670,11 +929,14 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
         box.set_text_valign(candBox, text.align_top)
     else
         fvrHide(candBox)
-    // Forming range: open of s to the close of the last joined bar, over the active edges.
+    // Current range: open of s to the close of the last joined bar, over the active edges. FORMING is solid,
+    // PENDING is dashed and frozen.
     if array.get(eState, 11) > 0
         int b0 = FVR_HEADER_SIZE
         int key = int(array.get(eState, b0 + 0))
         int endT = int(array.get(eState, b0 + 1))
+        bool pending = int(array.get(eState, b0 + 3)) == FVR_ST_PENDING
+        int boDir = int(array.get(eState, b0 + 6))
         float cB = array.get(eState, b0 + 8)
         float cT = array.get(eState, b0 + 9)
         float fB = array.get(eState, b0 + 10)
@@ -684,10 +946,10 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
         string mig = fvrHasFlag(sh, FVR_SHIFT_MIG_UP) ? ", migrating up" : fvrHasFlag(sh, FVR_SHIFT_MIG_DOWN) ? ", migrating down" : ""
         fvrPlace(rangeBox, key, endT, useFull ? fT : cT, useFull ? fB : cB)
         box.set_border_color(rangeBox, iColor1)
-        box.set_border_style(rangeBox, line.style_solid)
+        box.set_border_style(rangeBox, pending ? line.style_dashed : line.style_solid)
         box.set_border_width(rangeBox, 2)
         box.set_bgcolor(rangeBox, color.new(iColor1, 80))
-        box.set_text(rangeBox, tfText + " forming, " + str.tostring(n) + " bars" + mig)
+        box.set_text(rangeBox, pending ? tfText + " breakout " + (boDir > 0 ? "up" : "down") + ", unconfirmed" : tfText + " forming, " + str.tostring(n) + " bars" + mig)
         box.set_text_size(rangeBox, size.tiny)
         box.set_text_color(rangeBox, iColor1)
         box.set_text_halign(rangeBox, text.align_left)
@@ -703,6 +965,54 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
     else
         fvrHide(rangeBox)
         fvrHide(otherBox)
+
+// ---- Alerts (concept §8) ----
+// Native events are sent in the confirmed execution, once per bar close. All messages of a bar are joined into one call.
+string boundsText = useFull ? "Full" : "Core"
+var array<string> dbgAlerts = array.new<string>()
+float  prevB = useFull ? eFBot[1] : eCBot[1]
+float  prevT = useFull ? eFTop[1] : eCTop[1]
+int    prevBoDir = eBoDir[1]
+// @function Formats a price with the symbol's tick precision.
+// @param p The price.
+// @returns The text.
+fvrPrice(float p) =>
+    str.tostring(p, format.mintick)
+// @function Formats the active edges for alert messages, such as "Core 1.10250 - 1.10380".
+// @param b The bottom edge.
+// @param t The top edge.
+// @returns The text.
+fvrEdges(float b, float t) =>
+    boundsText + " " + fvrPrice(b) + " - " + fvrPrice(t)
+if barstate.isconfirmed and eEv != 0
+    string head = "FVR | " + syminfo.ticker + " " + tfText + " | "
+    string msg = ""
+    float eB = useFull ? eFBot : eCBot
+    float eT = useFull ? eFTop : eCTop
+    if iAlertForm and fvrHasFlag(eEv, FVR_EV_FORMING)
+        msg += head + "RANGE FORMING after " + (eRDir > 0 ? "UP" : "DOWN") + " impulse | " + fvrEdges(eB, eT) + " | since " + str.format_time(eKey, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(eN) + " bars)"
+    if iAlertBo and (fvrHasFlag(eEv, FVR_EV_BREAKOUT_UP) or fvrHasFlag(eEv, FVR_EV_BREAKOUT_DOWN))
+        string kind = (eBoKind == 1 ? "strong bar" : "impulse") + ", " + (eBoDir == eRDir ? "continuation" : "reversal")
+        msg += (msg == "" ? "" : "\n") + head + "BREAKOUT " + (eBoDir > 0 ? "UP" : "DOWN") + " (" + kind + ") | from " + fvrEdges(eB, eT) + " | close " + fvrPrice(eC)
+    if iAlertBo and fvrHasFlag(eEv, FVR_EV_FAILED)
+        // The frozen edges and direction are the ones of the previous bar: the failed bar can join and move the edges,
+        // and it can break out again.
+        msg += (msg == "" ? "" : "\n") + head + "BREAKOUT " + (prevBoDir > 0 ? "UP" : "DOWN") + " FAILED | back inside " + fvrEdges(prevB, prevT) + " | close " + fvrPrice(eC)
+    if msg != ""
+        alert(msg, alert.freq_once_per_bar_close)
+        if iDebug
+            log.info("FVR alert: {0}", msg)
+            array.push(dbgAlerts, str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") + " | " + str.replace_all(msg, "\n", " // "))
+            if array.size(dbgAlerts) > 10
+                array.shift(dbgAlerts)
+
+// ---- Markers (concept §10.2): plotted on confirmed bars only ----
+bool mOk = barstate.isconfirmed
+plotshape(mOk and fvrHasFlag(eEv, FVR_EV_FORMING), "Range forming", shape.diamond, location.belowbar, iColor1, size = size.tiny)
+plotshape(mOk and fvrHasFlag(eEv, FVR_EV_BREAKOUT_UP), "Breakout up", shape.triangleup, location.belowbar, iColor1, size = size.small)
+plotshape(mOk and fvrHasFlag(eEv, FVR_EV_BREAKOUT_DOWN), "Breakout down", shape.triangledown, location.abovebar, iColor1, size = size.small)
+plotshape(mOk and fvrHasFlag(eEv, FVR_EV_FAILED), "Breakout failed", shape.xcross, location.abovebar, iColor1, size = size.tiny)
+plotshape(mOk and (fvrHasFlag(eEv, FVR_EV_LEFT) or fvrHasFlag(eEv, FVR_EV_DISSOLVED) or fvrHasFlag(eEv, FVR_EV_STALE)), "Range ended quietly", shape.circle, location.abovebar, iColor1, size = size.tiny)
 
 // ---- Debug output (concept §10.4) ----
 float dV     = array.get(eDbg, FVR_DBG_V)
@@ -751,10 +1061,14 @@ if iDebug and barstate.isconfirmed
         array.push(dbgEvents, str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") + " | " + fvrEventNames(eEv) + " | " + fvrPhaseName(ePhase) + edges)
         if array.size(dbgEvents) > 40
             array.shift(dbgEvents)
-var table dbgTable = table.new(position.bottom_right, 1, 42, border_width = 1)
+var table dbgTable = table.new(position.bottom_right, 1, 52, border_width = 1)
 if iDebug and barstate.islast
     table.cell(dbgTable, 0, 0, "FVR debug | V checks: " + str.tostring(dbgVMismatches) + " of " + str.tostring(dbgVChecks) + " mismatched | phase " + fvrPhaseName(ePhase), text_size = size.tiny, text_halign = text.align_left)
     int nEv = array.size(dbgEvents)
     if nEv > 0
         for i = 0 to nEv - 1
             table.cell(dbgTable, 0, i + 1, array.get(dbgEvents, i), text_size = size.tiny, text_halign = text.align_left)
+    int nAl = array.size(dbgAlerts)
+    if nAl > 0
+        for i = 0 to nAl - 1
+            table.cell(dbgTable, 0, nEv + i + 1, "ALERT " + array.get(dbgAlerts, i), text_size = size.tiny, text_halign = text.align_left)

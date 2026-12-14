@@ -10,9 +10,13 @@ string iTf1 = input.timeframe("60", "Timeframe 1")
 string iTf2 = input.timeframe("240", "Timeframe 2")
 string iTf3 = input.timeframe("D", "Timeframe 3")
 
+// @function Formats a bool as "1" or "0".
+// @param x The value.
+// @returns The text.
 flag(bool x) => x ? "1" : "0"
 
-// The open time of the last completed slot bar, in the non-repainting pattern.
+// @function The open time of the last completed slot bar, in the non-repainting pattern.
+// @returns time[1].
 snap() => time[1]
 int t60 = request.security(syminfo.tickerid, iTf1, snap(), lookahead = barmerge.lookahead_on)
 int t240 = request.security(syminfo.tickerid, iTf2, snap(), lookahead = barmerge.lookahead_on)

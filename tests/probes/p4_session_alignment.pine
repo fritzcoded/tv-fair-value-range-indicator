@@ -20,6 +20,9 @@ var int wMismatches = 0
 var int wPause = 0
 var array<string> dExamples = array.new<string>()
 var array<string> wExamples = array.new<string>()
+// @function Keeps the last 4 examples of a slot bar close next to the chart bar boundary around it.
+// @param a The examples. Changed in place.
+// @param closeTime The slot bar's close time.
 example(array<string> a, int closeTime) =>
     string e = str.format_time(closeTime, "E yyyy-MM-dd HH:mm", "UTC") + " vs chart " + str.format_time(time_close[1], "E HH:mm", "UTC") + " (next bar " + str.format_time(time, "E HH:mm", "UTC") + ")"
     array.push(a, e)

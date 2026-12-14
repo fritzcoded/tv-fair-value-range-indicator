@@ -13,6 +13,10 @@ bool iSlot2 = input.bool(true, "Slot 2 (60)")
 bool iSlot3 = input.bool(true, "Slot 3 (240)")
 bool iSlot4 = input.bool(true, "Slot 4 (D)")
 
+// @function Binary search on an ascending array: the first index with a[i] >= x.
+// @param a The values, sorted ascending.
+// @param x The value to find.
+// @returns An index from 0 to size(a).
 lowerBound(array<float> a, float x) =>
     int lo = 0
     int hi = array.size(a)
@@ -24,6 +28,10 @@ lowerBound(array<float> a, float x) =>
             hi := mid
     lo
 
+// @function Binary search on an ascending array: the first index with a[i] > x.
+// @param a The values, sorted ascending.
+// @param x The value to find.
+// @returns An index from 0 to size(a).
 upperBound(array<float> a, float x) =>
     int lo = 0
     int hi = array.size(a)
@@ -35,6 +43,14 @@ upperBound(array<float> a, float x) =>
             hi := mid
     lo
 
+// @function A stand-in for the engine with its structure and cost: sorted body arrays, a coverage loop, a ledger
+// array and 24 return values (23 fields plus the state array on the last bar).
+// @param o The bar's open.
+// @param h The bar's high.
+// @param l The bar's low.
+// @param c The bar's close.
+// @param work How often the coverage loop runs per bar (the work factor).
+// @returns 23 per-bar fields and the state array.
 dummyEngine(float o, float h, float l, float c, int work) =>
     var array<float> los = array.new<float>()
     var array<float> his = array.new<float>()
@@ -59,6 +75,9 @@ dummyEngine(float o, float h, float l, float c, int work) =>
     array<float> st = barstate.islast ? array.copy(ledger) : na
     [time, time_close, c, peak, n, bLo, bHi, c + 8 * syminfo.mintick, c + 9 * syminfo.mintick, c + 10 * syminfo.mintick, c + 11 * syminfo.mintick, c + 12 * syminfo.mintick, c + 13 * syminfo.mintick, c + 14 * syminfo.mintick, c + 15 * syminfo.mintick, c + 16 * syminfo.mintick, c + 17 * syminfo.mintick, c + 18 * syminfo.mintick, c + 19 * syminfo.mintick, c + 20 * syminfo.mintick, c + 21 * syminfo.mintick, c + 22 * syminfo.mintick, c + 23 * syminfo.mintick, st]
 
+// @function Non-repainting snapshot of dummyEngine for request.security: the 23 fields with [1], the state array as is.
+// @param work The work factor.
+// @returns 23 fields and the state array.
 snap(int work) =>
     [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, st] = dummyEngine(open, high, low, close, work)
     [f1[1], f2[1], f3[1], f4[1], f5[1], f6[1], f7[1], f8[1], f9[1], f10[1], f11[1], f12[1], f13[1], f14[1], f15[1], f16[1], f17[1], f18[1], f19[1], f20[1], f21[1], f22[1], f23[1], st]
