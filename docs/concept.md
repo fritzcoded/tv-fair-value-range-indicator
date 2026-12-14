@@ -14,7 +14,7 @@ This document specifies version 1 of the indicator: what it computes, in which o
 - Every threshold is a multiple of the volatility unit V or of the range unit V_r (section 1), never points, pips or percent of price. Two tick floors guard against degenerate data: V is at least 4 ticks, and a Core must be at least 2 ticks tall to form.
 - t counts bars of the slot's own timeframe. o_t, h_t, l_t and c_t are that bar's open, high, low and close.
 - The walk-through numbers (12.6) are screen pixels digitised from a screenshot. They are not prices.
-- D1 to D13 refer to the decisions at the end of this document.
+- D1 to D14 refer to the decisions at the end of this document.
 
 ## 1. Definitions
 
@@ -372,8 +372,9 @@ A range enters its slot's ledger on CONFIRMED or on its quiet ending. Until then
 - the indices of its final bar and of its last acceptance event
 - insideRun and the sides seen since the end
 - up to two links with ov
+- the open time of its re-entry bar
 
-The layout is in 7.3. The record is built at the end of the range's end bar. Its relevance is UNTESTED, its cut time is na, and its seen sides start with the side on which it ended: the breakout side for BROKEN, the exit side for LEFT, and no side for DISSOLVED and STALE.
+The layout is in 7.3. The record is built at the end of the range's end bar. Its relevance is UNTESTED, its cut time and re-entry time are na, its links are the ones it made while FORMING (6.2), and its seen sides start with the side on which it ended: the breakout side for BROKEN, the exit side for LEFT, and no side for DISSOLVED and STALE.
 
 ### 5.3 Relevance
 
@@ -411,7 +412,7 @@ Each slot keeps at most N_keep ended ranges (input, default 10, maximum 30). Exp
 
 ### 6.1 Re-entry
 
-The first close inside an UNTESTED range emits REENTRY and shows a flag marker. It sends no alert.
+The first close inside an UNTESTED range emits REENTRY, records the bar's open time in the range and shows a flag marker. With "Alert: price in former range" on, it also sends an alert (8.2). **Why:** an untested range is where price is likely to stop and trade sideways again, so the first return to it is worth a notice even before a new range forms.
 
 ### 6.2 Overlap links
 
@@ -422,7 +423,15 @@ I  = [ max(B_N, B_O), min(T_N, T_O) ]
 ov = height(I) / max( min(height_N, height_O), mintick )      (0 if I is empty);   link if ov >= 0.3
 ```
 
-N gets at most 2 links, largest ov first. ov is recomputed every bar, and a link stays even if ov drops. A new link emits LINK, makes O ACCEPTED and resets its age. **Why:**
+N gets at most 2 links, largest ov first. ov is recomputed every bar, and a link stays even if ov drops. A new link emits LINK, makes O ACCEPTED and resets its age. Details:
+
+- **Edges:** N's active edges after the bar against O's frozen active edges.
+- **Not yet linked** means not linked to N. An old range can be linked by several later ranges.
+- **Order:** on each FORMING bar the existing links get their current ov first. Then new links are added while N has fewer than 2, each time the unlinked O with the largest ov (ties: the oldest end first). The link with the larger current ov comes first.
+- **Events:** LINK once per bar. ACCEPTED only if O was not ACCEPTED yet (5.3).
+- **Ended N:** its links and their last ov stay in its ledger record. If O leaves the ledger, the link keeps its key and ov, but nothing is drawn for it.
+
+**Why:**
 
 - The smaller height is the reference, so a narrow range inside a wide old one counts as a full overlap.
 - At 0.3 the new value sits in the old one, but ranges that merely touch are not linked.
@@ -430,11 +439,11 @@ N gets at most 2 links, largest ov first. ov is recomputed every bar, and a link
 
 ### 6.3 Display
 
-- A band over the current I runs from N's start to N's right edge: N's colour, fill 55, dotted 2 px. It follows N while N is FORMING, is hidden while I is empty, and freezes when N ends.
+- One band per link, over the current I, runs from N's start to N's right edge: N's colour, fill 55, dotted 2 px. It follows N while N is FORMING, is hidden while I is empty, and freezes when N ends. A frozen band ends at N's last joined bar and is drawn while O is still in the ledger.
 - Its text is `overlaps {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`.
 - O's border is 2 px wide while N forms.
 - N's text gains `in old value`. N's forming alert names the link with the larger ov, for requested slots too (per-bar fields 21 and 22).
-- Ranges are never merged, so each keeps its own edges and history.
+- Ranges are never merged, so each keeps its own edges and history. A new range in old value usually sits close to the old one, with edges a little shifted, because the market's fair value has moved since then. The link shows that this zone has held price before.
 
 ## 7. Multi-timeframe architecture
 
@@ -489,7 +498,7 @@ Edges, tap counts, vR and n are the values after the bar, frozen after a breakou
 | Part | Content |
 |---|---|
 | Header (12 floats) | version (tOpen of the last processed bar), phase, d, X, O, candidate start, end, low, high, n, warm, record count |
-| Records (27 floats each) | key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift, final index, last acceptance index, insideRun, seen (1 up + 2 down), link1 key, ov, link2 key, ov, eBot, eTop, taps top, taps bottom. The current range comes first while FORMING or PENDING, then the ledger, oldest end first |
+| Records (28 floats each) | key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift, final index, last acceptance index, insideRun, seen (1 up + 2 down), link1 key, ov, link2 key, ov, eBot, eTop, taps top, taps bottom, re-entry time. Link 1 has the larger ov. The current range comes first while FORMING or PENDING, then the ledger, oldest end first |
 | Debug tail | count, then start, end, low and high of up to 30 cancelled candidates |
 
 Timestamps in milliseconds are exact in 64-bit floats.
@@ -538,7 +547,7 @@ Only `alert()` is used, because only it can carry the timeframe, edges and close
 | TAP_TOP, TAP_BOTTOM | Show taps | no | small dot above or below |
 | Early warning | Alert: early warning | requested slots | square |
 | LEFT, DISSOLVED, STALE | none | no | circle |
-| REENTRY | none | no | flag |
+| REENTRY | Alert: price in former range | yes, off by default | flag |
 | all other events | none | no | Data Window and log in debug mode |
 
 With "Breakout alerts: mature ranges only", the BREAKOUT and FAILED alerts of a range that was not mature at its breakout are not sent. The markers stay.
@@ -559,10 +568,11 @@ RANGE FORMING after {UP|DOWN} impulse | {Core|Taps|Full} {B} - {T} | since {star
 RANGE MATURE | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
 BREAKOUT {UP|DOWN} ({strong bar|impulse}, {continuation|reversal}) | from {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}]
 BREAKOUT {UP|DOWN} FAILED | back inside {Core|Taps|Full} {B} - {T} | close {c}
+PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range from {start} to {end} | close {c}[ | taps {top}/{bottom}]
 EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open
 ```
 
-The `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts.
+The `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts. In PRICE IN FORMER RANGE, {end} is the close time of the range's last joined bar; one line is sent per range entered on the bar.
 
 ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Times use `yyyy-MM-dd HH:mm` in `syminfo.timezone`. Reference examples (pixels):
 
@@ -582,7 +592,7 @@ FVR | GBPUSD 15m | RANGE FORMING after DOWN impulse | Core 152 - 232 | since {op
 | Timeframe 1 / 2 / 3 | on/off, timeframe, colour | on, Chart, #2962FF / off, 60, #FF9800 / off, 240, #9C27B0 | slots |
 | Ranges kept per timeframe | int 1 to 30 | 10 | N_keep |
 | Relevance horizon (bars) | int 50 to 5000 | 500 | expiry age |
-| Alert: range forming / breakout / early warning | bool | on / on / off | alert classes |
+| Alert: range forming / breakout / early warning / price in former range | bool | on / on / off / off | alert classes |
 | Show taps | bool | on | tap counts in the box text and the alerts, and a small dot on each tap bar |
 | Taps for a mature range | int 1 to 10 | 3 | taps needed on each side (1.1) |
 | Alert: range mature | bool | off | alert when a range becomes mature |
@@ -628,7 +638,7 @@ A box whose start lies before the first chart bar has its left edge clamped to t
 | ended, TESTED or ACCEPTED | 92 | dashed 1 px | extends right | `{TF}` |
 | ended, CONSUMED | 92 | dotted 1 px | cut | `{TF}` |
 | second boundary | none | dotted 1 px | as main box | none |
-| overlap band | 55 | dotted 2 px | as forming range | band text (6.3) |
+| overlap band | 55 | dotted 2 px | as forming range; N's last joined bar once N has ended | band text (6.3) |
 | cancelled candidate (debug) | none | dotted 1 px | frozen | `cancelled` |
 
 A candidate discarded by RESTART or CANCEL disappears on the next render. Text is tiny, at the top left. The tap parts of the text are shown while "Show taps" is on.
@@ -787,7 +797,7 @@ fvrEngine(o, h, l, c, tOpen, tClose, m, k, bounds, startTime, tick, vFixed, nKee
     // kC0, kPath, kLo, kHi, kRec, sorted kBLo, kBHi, kTr, bar-order kSqL, kSqH, kC; range key, status,
     // rDir, boDir, boKind, sIdx, n, nForm, pend, rec, edges, vR, lastJoin, sorted rBLo, rBHi, rTr, bar-order
     // rSqL, rSqH, rCoreB, rCoreT, exWin; tap state tp and the extreme close of a pending breakout; links;
-    // ledger (27 floats per record); cancelled (debug)
+    // ledger (28 floats per record); cancelled (debug)
 
     if phase == WARMUP and counted and not na(v): phase := IDLE
     if phase != WARMUP and counted
@@ -941,6 +951,7 @@ Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `g
 | S23 Consumed | #1-#65, gen(480, 600, 720, 840, 900, 950, 990, 1060) | BREAKOUT_UP #66 (r2, strong bar), confirmed #69; r1: REENTRY #70, ACCEPTED #71 (acceptance events #71 and #72), CONSUMED #73 with cut = close time of #73; r2 stays UNTESTED |
 | S24 Retention order | N_keep = 2, #1-#65, gen(480, 520, 560, 420, 300, 200, 100), 12 bars zz(80, j, 0.3), gen(230, 240, 250, 260) | BREAKOUT_UP #66 (r2), confirmed #69; r2: REENTRY #70, ACCEPTED #71, CONSUMED #72; FORMING #79 (r3, s = #74); BREAKOUT_UP #85, confirmed #88. On #88 the ledger would hold r1 (UNTESTED), r2 (CONSUMED) and r3: r2 is removed although r1 is older, so the ledger is r1, r3 |
 | S25 Expiry | horizon = 50, #1-#65, 16 bars zz(300, j, 0.3) | EXPIRED #81: r1's last acceptance event is its breakout bar #30, so its age reaches 51; the ledger is empty and r2 is still FORMING |
+| S26 Link accepts | #1-#37, 3 bars c_j = 394 + 2.2 V j, 12 bars zz(875, j, 0.3) | CANCEL, IMPULSE #40; REENTRY r1 #42 (re-entry time = open of #42); FORMING #48, s = #43, Core 854.9 to 895.1; LINK to r1 with ov 55% (I = 873 to 895.1), and ACCEPTED on the same bar: r1 was only TESTED, because closes alternate inside and outside it. r1's last acceptance event becomes #48 |
 
 **Sideways suites.** The prefix is #1-#13, followed by 300 gen bars. There are 30 seeds per suite, and run r uses seed x_0 = 104729 r.
 
@@ -1244,7 +1255,7 @@ Full mode:
 | M3 Endings | record, gap guard, EXIT, pending, FAILED, CONFIRMED, LEFT with deferral, DISSOLVED, STALE; native alerts and markers | 12.6.4 to 12.6.7; 12.6.9 (#32 by impulse); S1 to S12, S14, S15, S17 to S19 (S3: no IMPULSE after LEFT); N1 to N3; T1 |
 | M3a Taps | tap counts, tap envelope, Taps boundary, maturity label and alert, quiet continuation | 12.6.14; S20 to S22; N1 to N3 in Core and Taps mode; T1; the second calibration case on the real chart (11.1) |
 | M4 Ledger | relevance, retention, export, renderer | 12.6.8; S11, S23 to S25; budget with 30 kept |
-| M5 Overlap | links, bands, texts | S13; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
+| M5 Overlap | links, bands, texts, re-entry alert | S13, S26; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
 | M6 Higher timeframes | validation, request sites with export, arrival, alerts, early warning | P3, P8, T2, T7 |
 | M7 Robustness | invariants, profiling | T3 to T6, T9; no invariant warning on 5 symbols × 3 timeframes |
 | M8 Release | calibration, README | 12.7 targets met; README covers inputs, alerts, usage and status |
@@ -1269,7 +1280,7 @@ Full mode:
 
 ### 14.2 Open questions for the project owner
 
-The decisions D1 to D13 and their status are listed under "Decisions" at the end of this document.
+The decisions D1 to D14 and their status are listed under "Decisions" at the end of this document.
 
 ## Changes from review
 
@@ -1315,6 +1326,13 @@ Not adopted:
 - **A change of the unit V:** the breakout bar in question was 1.4 times the strong-bar threshold; the boundary, not the unit, was the cause.
 - **A volatility-expansion breakout test** (the mean true range of the last 4 bars at least twice that of the 20 to 50 bars before), parked. As a replacement for the strong-bar clause it moved the confirmed reference breakout from #30 to #37 at the real V, because the sell-off ran with bars of normal size. On six markets at 15m it added little to the impulse clause: about 10% more breakouts than the impulse clause alone, and 41% of the added ones failed. Follow-through after 8 bars was the same for every variant.
 
+## Changes after M4
+
+Before M5 the owner noted (2026-12-14) that a new range in old value is not the old range: its edges are often a little shifted, because the market sees fair value differently after some time. What matters is to see that the range existed before and that the market is likely to stop and consolidate there. Changes:
+
+- The rule that ranges are never merged is stated with this reason (6.3).
+- An optional alert on the first close inside an untested former range, off by default (6.1, 8.2, D14).
+
 ## Decisions
 
 Status as of 2026-12-14. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -1339,3 +1357,4 @@ Status as of 2026-12-14. "Adopted" means the recommended default is in force and
     - Taps are counted per side and shown; the number of taps for a mature range is an input (default 3 per side).
     - The tap envelope is a third boundary variant. Core stays the default.
     - Tap counts change no engine rule. Maturity can filter the breakout alerts, and that filter is off by default.
+14. **D14 Re-entry alert.** Adopted after the owner's note before M5: the first close inside an untested former range can send an alert, off by default (6.1).

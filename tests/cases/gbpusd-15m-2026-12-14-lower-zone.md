@@ -73,6 +73,7 @@ Full history, without a calculation start, default inputs. Both visits stay on t
 - **r0:** drawn from 2026-12-10 21:00 to 2026-12-14 08:00, dotted once consumed. The second visit lies inside it.
 - **r2:** after its breakout it enters the ledger as BROKEN downward and UNTESTED: Core 257 to 377 px in Core mode, Taps 153 to 377 px in Taps mode.
 
-## Open
+### M5
 
-- **Overlap:** from M5 on, r2 should link to r0.
+- **Link:** r2 links to r0 on its forming bar (2026-12-11 18:45 UTC), with ov 71% in Core mode and 97% in Taps mode. The forming alert names r0.
+- **Two ranges, not one:** the second visit is not merged into the first. Its edges stay its own (Core 153 to 232 px at forming, later 257 to 377 px), as the owner expects: the zone is the same, the fair value inside it has shifted.

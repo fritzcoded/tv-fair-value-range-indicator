@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary) and M4 (ledger of ended ranges) are done. Current milestone: **M5, overlap**.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges) and M5 (overlap links and the re-entry alert) are done. Current milestone: **M6, higher timeframes**.
 
 ## Ground rules
 
@@ -43,6 +43,7 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - The study's `calculationTime()` gives the run time in ms, used for P7.
   - Don't change this indicator's inputs through the bridge (`indicator set`). It leaves the study in a "Can't parse pine" runtime error. For test runs, load a temporary copy with changed defaults instead.
   - With two TradingView tabs open, the bridge's command line and its MCP tools can address different tabs. The command line's screenshot can show a tab that doesn't render the script's drawings; the MCP `capture_screenshot` shows the visible tab, which can still run the previously loaded version. Check the study's legend before reading a screenshot.
+  - Updating a script on the chart keeps the inputs of the version before, by position. A temporary copy with changed defaults therefore needs a fresh study: remove the test study first, then add the script again from the editor (Cmd+Enter). The bridge's smart compile can click Save instead, which opens a save dialog; cancel it.
   - Bar Replay can load history bars that differ by one tick from the normal chart. When a history-versus-replay comparison (T1) differs, compare the bars' OHLC first.
 
 ## Architecture

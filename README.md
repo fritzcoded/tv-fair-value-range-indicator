@@ -2,7 +2,7 @@
 
 A TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** early development version. It works on the chart's own timeframe: it detects ranges, counts their taps, draws the current range and past ranges, and sends alerts when a range forms, breaks out or fails to break out. Overlaps and higher timeframes are not available yet.
+> **Status:** early development version. It works on the chart's own timeframe: it detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms, breaks out or fails to break out. Higher timeframes are not available yet.
 
 ## Idea
 
@@ -17,7 +17,7 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 - **Counts taps.** A tap is a test of the top or bottom of the range. The counts show how well a range is established (see [Taps](#taps)).
 - **Follows a move that continues slowly.** If price drifts out of a range in the direction of the impulse that built it, the next pause can become a new range, without a new impulse.
 - **Shows past ranges.** A past range extends to the right until price has closed clearly beyond it on both sides; then it is cut at that bar. It disappears once price hasn't traded in it for a long time. Ranges that price hasn't revisited yet are highlighted.
-- **Marks overlaps.** When price returns to an older range and forms a new one inside it, the overlap is shown as a band and named in the alert.
+- **Marks overlaps.** When price returns to an older range and forms a new one inside it, the overlap is shown as a band and named in the alert. The new range keeps its own edges: they are often a little shifted, because the market's fair value has moved since then. The link shows that this zone has stopped price before.
 - **Shows up to three timeframes in one chart**, each in its own colour. Example: 15m ranges with the 1H and 4H ranges on top.
 - **Never repaints.** Every decision is taken on a closed bar. Past ranges are exactly what you would have seen live.
 
@@ -25,13 +25,16 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 
 One TradingView alert with the condition "Any alert() function call" covers every alert type. Each message names the symbol, the timeframe, the range edges and the close. `taps 3/2` means three taps at the top and two at the bottom. Times are in the exchange's time zone. Alerts are sent when the bar closes. Examples (illustrative values):
 
-- **Range forming:** a new range has formed after an impulse.
+- **Range forming:** a new range has formed after an impulse. If it forms inside an older range, the message names that range and how much of the smaller range lies in the overlap.
   `FVR | EURUSD 15m | RANGE FORMING after UP impulse | Core 1.10250 - 1.10380 | since 2026-03-02 04:00 (6 bars) | taps 2/1`
+  `FVR | EURUSD 15m | RANGE FORMING after DOWN impulse | Core 1.10240 - 1.10330 | since 2026-03-04 09:00 (6 bars) | taps 1/1 | overlaps 15m range from 2026-03-02 04:00 (70%)`
 - **Breakout:** price closes outside a range with a strong move. The message says whether one strong bar or an impulse decided it, and whether the move continues the impulse that built the range or reverses it.
   `FVR | EURUSD 15m | BREAKOUT DOWN (strong bar, reversal) | from Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2`
 - **Failed breakout:** price closes back inside the range within three bars of a breakout.
 - **Range mature** (optional, off by default): a range has reached the chosen number of taps on each side.
   `FVR | EURUSD 15m | RANGE MATURE | Core 1.10250 - 1.10370 | taps 3/3`
+- **Price in former range** (optional, off by default): price closes inside a past range for the first time since that range ended. Such a range is where price often stops and trades sideways again.
+  `FVR | EURUSD 15m | PRICE IN FORMER RANGE | Core 1.10250 - 1.10370 | range from 2026-03-02 04:00 to 2026-03-02 09:15 | close 1.10300 | taps 3/2`
 - **Planned:** an optional early warning when price on the chart's timeframe moves beyond a higher-timeframe range before that higher-timeframe bar has closed.
 
 A range can also end quietly, without an alert: price leaves it slowly, the range thins out, or it gets too old. A small circle marks that bar.
@@ -55,6 +58,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 - **Forming range:** a solid box with its bar count and its taps, such as "15m forming, 14 bars, taps 3/2". "Mature" means the range has enough taps on each side. "Migrating up" or "migrating down" means the range's value zone is drifting.
 - **Unconfirmed breakout:** the box turns dashed and freezes. The breakout is confirmed three bars later, or fails if price closes back inside.
 - **Past ranges:** a thin box from the range's start, extended to the right. A solid border means price hasn't come back into the range since it ended. A dashed border means price has closed inside it again (tested), or has closed inside it for at least two bars in a row (accepted). Once price has closed clearly beyond both edges, the box turns dotted and ends at that bar (consumed).
+- **Range in old value:** when a forming range overlaps a past range by at least 30% of the smaller one, its text ends with "in old value". A dotted band marks the overlap and names the past range, and the past range's border gets thicker while the new range forms. A range links to at most two past ranges. The band stays after the new range has ended.
 - **Markers:** a diamond when a range forms, a triangle for a breakout, an x for a failed breakout, a circle for a quiet end, a flag when price first returns into a past range and a small dot above or below a bar for a tap at the top or bottom.
 
 **Inputs:**
@@ -68,6 +72,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Ranges kept per timeframe | 10 | How many past ranges stay on the chart (up to 30). When there are more, consumed ranges are removed first, then tested ones, then untested ones, the oldest first in each group. |
 | Relevance horizon (bars) | 500 | A past range disappears after this many bars without price trading in it. |
 | Alert: range forming / breakout | on / on | Which alerts are sent. |
+| Alert: price in former range | off | Sends an alert when price first closes inside a past range that it had not come back to since the range ended. |
 | Show candidates | on | Draws the dotted candidate outline. |
 | Second boundary | None | Also outlines another pair of edges (Core, Taps or Full) of the current range and of past ranges. |
 | Show taps | on | Shows the tap counts in the range's text and in the alerts, and a small dot on each tap bar. |
