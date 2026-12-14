@@ -4,42 +4,72 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A TradingView indicator written in Pine Script. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse move). It must work on any instrument and on any timeframe.
+A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: concept stage, no code yet. Update this file once real structure exists.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes) and M1 (units and impulses) are done. Current milestone: **M2, forming**.
 
 ## Ground rules
 
 - **Self-contained.** Work only from this repository and public documentation, such as the TradingView Pine Script reference. Do not read, reference or reuse code, notes or strategy material from other directories on this machine, even if they cover the same topic.
-- **Public repository.** Everything here is published on GitHub. Commit nothing that isn't meant to be public: no personal data, account details, local paths or private trading setups.
+- **Public repository.** Everything here is published on GitHub. Commit nothing that isn't meant to be public: no personal data, account details, local paths, private trading setups or market data exported from TradingView.
 - **English only.** This covers code, identifiers, input labels, tooltips, alert messages, comments, commit messages and docs.
+- **README.md is the public documentation.** Update it in the same change whenever features, inputs, alerts, usage or project status change. Write it for TradingView users, not for people developing this repo. Development notes belong in this file instead.
+- **docs/concept.md is the specification.** To change a rule, change it there first, then in the code and in the harness. Its expected values (§12.5, §12.6) are the golden master for every test.
 
 ## Tooling
 
-There is no local build, lint or test toolchain. Pine Script compiles only inside TradingView:
+There is no local build, lint or test toolchain. Pine Script compiles only inside TradingView.
 
-- Paste the script into the Pine Editor and click "Add to chart". Compiler errors appear in the editor console.
-- Testing is visual, on real charts. Use **Bar Replay** to check bar-by-bar behaviour. This matters most for the live range-update logic, because history and live bars must give the same result.
-- Target Pine Script v6 (`//@version=6`).
+- **Compile and run:** paste a script into the Pine Editor and click "Add to chart". Compiler errors appear in the editor console. Use Bar Replay to check bar-by-bar behaviour.
+- **TradingView MCP Bridge:** use [TradingView MCP Bridge](https://github.com/tradesdontlie/tradingview-mcp) for chart access. It is not part of this repo. If its tools are available, use them to compile scripts, load them on a chart, set inputs, step through replay and read the Data Window, Pine Logs and screenshots.
+  - **Setup:** register it with local scope, so no paths end up in the repo: `claude mcp add --scope local tradingview -- node <install-path>/src/server.js`.
+  - **Requirement:** TradingView Desktop must run with `--remote-debugging-port=9222`.
+- **Harness:** [tests/harness/fvr_harness.pine](tests/harness/fvr_harness.pine) is the test runner (§12.2).
+  - **Contents:** it holds a verbatim copy of the engine section of [src/fair_value_range.pine](src/fair_value_range.pine), meaning everything between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`. After every engine change, copy that section over verbatim. To check that the copies match (no output means identical):
+    `diff <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' src/fair_value_range.pine) <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' tests/harness/fvr_harness.pine)`
+  - **Running it:** the harness feeds embedded cases (the digitised reference bars of §12.6 and the synthetic cases of §12.5) onto chart bars, so it runs on any chart with enough bars. To run a single test, select its case in the inputs, then compare the logged events with the expected ones.
+- **Probes:** each file in [tests/probes/](tests/probes/) is a standalone script that answers one platform question (§12.3). Record each result below.
+- **Reading results through the bridge:** Pine Logs can't be read through the bridge, so every test script also writes its result to a table, which `data tables` reads. Further notes:
+  - The replay API exists only after `TradingViewApi.replayApi()` has resolved once.
+  - Starting a replay can open a "resume last replay" dialog. Close it.
+  - The study's `calculationTime()` gives the run time in ms, used for P7.
 
-## Concept (from the project brief)
+## Architecture
 
-1. **Impulse detection.** Find a rise or fall that is abnormal for *that* market. Thresholds must be relative to the instrument's own volatility, never absolute points or pips, because the indicator has to work on any instrument. The exact definition is still open.
-2. **Range detection after the impulse.** This is the core problem. The range must be drawn while it is still forming in the live market. After every confirmed bar close, the indicator checks whether the range boundaries have shifted. This update logic will need repeated testing and iteration.
-3. **Historical ranges.** Past ranges are detected too. Still open: how far back to look, and how long a range stays relevant.
-4. **Overlapping ranges.** Price sometimes returns into an old range and forms a new one on top of it. Overlaps must be marked visibly. The way to show this is still open.
-5. **Multiple timeframes.** Ranges are determined per timeframe.
-6. **Alerts.**
-   - (a) A range is forming on timeframe X.
-   - (b) Price is breaking out of a range. A breakout means a strong move out of the range, which should reuse the impulse criterion.
+The concept spells out every detail. These points span several sections:
 
-**Reference example: GBPUSD, 2026-12-11.** Price trades in a lower range, then a strong rally forms an upper range. A strong drop then takes price back into the old lower range. This single chart shows the impulse → range → breakout → return-to-old-range cycle. The red/green position box on that chart is a manual TradingView drawing, not indicator output.
+- **Engine vs chart side.**
+  - **Engine:** one deterministic state machine per timeframe slot, covering phases, the current range and the ledger of ended ranges. Its output depends only on the slot's own confirmed bars. It uses no drawings, no UDTs and no `varip`. barstate flags only decide when the state is exported, never the logic. All `[]` history references are taken unconditionally at the top of each bar (§2.2, §11.9).
+  - **Chart side:** draws boxes, markers, alerts and the status table from the exported state only, and changes them only in confirmed executions.
+- **Slots.** There are up to three slots. A native slot runs the engine on the chart's bars. A requested (higher) slot runs the same engine inside `request.security()`: its per-bar fields are returned with `[1]` and `lookahead_on`, and its state array only on the last bar (§7).
+- **One pass over history.** Every engine processes its history exactly once. Historical ranges are therefore exactly what a live user would have seen, and nothing is searched backwards (§5.1).
+- **Units.** Every threshold is a multiple of V, the median true range, or V_r, the range's own unit. Never use points, pips or percent (§1.2).
 
-## Pine Script constraints that shape the design
+## Reference case
 
-- **Repainting.** Change range state only on confirmed bars (`barstate.isconfirmed`). The live bar may show a provisional state, but confirmed history must never be changed afterwards.
-- **Higher-timeframe data.** `request.security()` repaints unless you use the non-repainting pattern: request `expr[1]` with `lookahead = barmerge.lookahead_on`. Use this when a chart shows ranges from another timeframe.
-- **Drawing limits.** Boxes, lines and labels are each capped at 500 per script (`max_boxes_count`, `max_lines_count` and `max_labels_count` in `indicator()`). How much history to keep, and how to clean up old ranges, must be designed around these caps.
-- **Alerts.**
-  - `alertcondition()` adds conditions with static messages to the alert dialog.
-  - `alert()` supports dynamic messages, for example to include the timeframe and range bounds, and fires through the "Any alert() function call" alert.
+GBPUSD 15m, 2026-12-11. The screenshot is not part of the repo. Its 65 digitised bars, measured in pixels, and the expected events for every bar are in §12.6.
+
+The owner has confirmed that bar #30, the first strong close below the upper range's Core, is the expected breakout alert. The real bar times are still open (D10). Record them in `tests/cases/gbpusd-15m-2026-12-11.md`.
+
+## Platform probe results
+
+Fill this table in M0. If a probe fails, update the concept first, using the fallbacks in §12.3.
+
+| Probe | Result | Date |
+|---|---|---|
+| P1 Rollback and replay | Pass. Live and in Bar Replay (bar steps and 1-minute updates), `var` scalars, arrays and boxes are rolled back on every unconfirmed execution. Replay updates have isrealtime 1 and isconfirmed 0, and each replayed bar gets a confirmed execution. At the box limit, `box.all` briefly exceeds `max_boxes_count`. | 2026-12-14 |
+| P2 Requested state | Pass. On GBPUSD 15m, a `var` counter and an array sum requested on 60 and D equal the native 60 and D charts. | 2026-12-14 |
+| P3 Snapshot timing | Pass. Each requested field changes on the same chart bar as `timeframe.change()`: in history (1m and 15m), on every confirmed replay execution and live (5, 15 on 1m). In replay, fields can lag on unconfirmed executions, and the confirmed execution can run twice. | 2026-12-14 |
+| P4 Session alignment | Pass. No D or W bar ends inside a chart bar on 15m and 1H: GBPUSD, AAPL (extended session), SPX, BTCUSDT. Forex Friday D bars close nominally inside the weekend pause. | 2026-12-14 |
+| P5 Far-past boxes | Fail, fallback adopted. A box whose left edge lies 30 days before the first bar is drawn and clipped, but its text appears outside the box, at the right edge, twice. The renderer clamps the left edge to the first chart bar (concept §10.1). | 2026-12-14 |
+| P6 Live alerts | Pass. On GBPUSD 1m, one alert on "Any alert() function call" for 32 full bars: exactly one "once per bar" and one "once per bar close" message per bar, each with all three lines. Latency 0 to 1 s after the bar open or close. | 2026-12-14 |
+| P7 Structure and cost | Pass. The 24-element site with an array compiles. On GBPUSD 15m (21,646 bars, 3 requests of 5,000 bars) work factor 1 takes 8.9 s; the plan limit is 40 s (RE10110 between factors 6 and 10). Time grows by about 8.3 s per factor. | 2026-12-14 |
+| P8 State export | Pass. For 60 and D, the state arrives exactly on the chart bars of the last slot bar in history, on every replay bar and live (slot 5 on 1m), with the content of the per-bar fields and without a runtime error. | 2026-12-14 |
+
+## Pine Script pitfalls
+
+See §11.9 of the concept. The ones that break things silently:
+- History on a conditionally called function's parameter is kept per call site.
+- A ternary cannot return a tuple.
+- v6 evaluates `and`/`or` lazily, so `ta.*` calls inside them may be skipped.
+- Comparisons with `na` are always false.
