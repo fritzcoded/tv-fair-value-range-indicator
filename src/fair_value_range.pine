@@ -2,8 +2,8 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Status: milestone M4 (impulses, candidates, forming ranges, taps, breakouts with pending, failed and confirmed results,
-// quiet endings, native alerts and markers, and the ledger of ended ranges). Overlaps follow in M5, higher timeframes in M6.
+// Status: milestone M5 (impulses, candidates, forming ranges, taps, breakouts with pending, failed and confirmed results,
+// quiet endings, native alerts and markers, the ledger of ended ranges and overlap links). Higher timeframes follow in M6.
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -34,6 +34,8 @@ int   FVR_EXIT_BARS       = 8       // exit window after a strong-bar breakout (
 int   FVR_MAX_JOINED      = 300     // a range is STALE at 300 joined bars ... (§3.2)
 int   FVR_MAX_AGE         = 600     // ... or 600 slot bars (§3.2)
 float FVR_TAP_BAND        = 0.25    // tap band: the outer quarter of the tap envelope (§3.7)
+float FVR_OV_MIN          = 0.3     // overlap share that links a forming range to an ended one (§6.2)
+int   FVR_MAX_LINKS       = 2       // links per range (§6.2)
 
 // ---- Codes (concept §11.3) ----
 int FVR_PH_WARMUP    = 0
@@ -83,9 +85,9 @@ int FVR_REL_TESTED   = 1
 int FVR_REL_ACCEPTED = 2
 int FVR_REL_CONSUMED = 3
 
-// State array layout (§7.3): a 12-float header, 27 floats per range record, then the debug tail.
+// State array layout (§7.3): a 12-float header, 28 floats per range record, then the debug tail.
 int FVR_HEADER_SIZE = 12
-int FVR_RECORD_SIZE = 27
+int FVR_RECORD_SIZE = 28
 // Record layout (§7.3): offsets within one record.
 int FVR_RC_KEY    = 0
 int FVR_RC_END    = 1
@@ -106,10 +108,15 @@ int FVR_RC_FINAL  = 15
 int FVR_RC_ACC    = 16
 int FVR_RC_RUN    = 17
 int FVR_RC_SEEN   = 18
+int FVR_RC_L1KEY  = 19
+int FVR_RC_L1OV   = 20
+int FVR_RC_L2KEY  = 21
+int FVR_RC_L2OV   = 22
 int FVR_RC_EBOT   = 23
 int FVR_RC_ETOP   = 24
 int FVR_RC_TAPS_T = 25
 int FVR_RC_TAPS_B = 26
+int FVR_RC_REENTRY = 27
 // Tap state layout (§3.7): 10 floats, each position + 0 for the bottom side and + 1 for the top side.
 int FVR_TP_EDGE  = 0    // tap envelope edge
 int FVR_TP_COUNT = 2    // tap count
@@ -439,8 +446,8 @@ fvrTapFailed(array<float> tp, int side, float level) =>
         array.set(tp, FVR_TP_LEVEL + i, na(old) ? level : side > 0 ? math.max(old, level) : math.min(old, level))
     started
 
-// @function Builds one range record of the state array and the ledger (concept §5.2, §7.3). Relevance, insideRun and the
-// links start empty; the cut time is na.
+// @function Builds one range record of the state array and the ledger (concept §5.2, §7.3). Relevance and insideRun
+// start empty; the cut and re-entry times are na.
 // @param rKey The range's key (open time of its first bar).
 // @param rEnd The close time of its last joined bar.
 // @param rStatus The range's status.
@@ -458,9 +465,11 @@ fvrTapFailed(array<float> tp, int side, float level) =>
 // @param accIdx The slot bar index of its last acceptance event; na for the current range.
 // @param seen The sides seen since the end: 1 up, 2 down, 3 both.
 // @param tp The tap state (layout FVR_TP_*). It is only read.
+// @param links The range's links: key and ov per link, larger ov first (§6.2). It is only read.
 // @returns The record, FVR_RECORD_SIZE floats.
-fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, array<float> tp) =>
-    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), float(na), float(na), float(na), float(na), array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), array.get(tp, FVR_TP_COUNT + 1), array.get(tp, FVR_TP_COUNT))
+fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, array<float> tp, array<float> links) =>
+    int nL = array.size(links)
+    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), nL >= 2 ? array.get(links, 0) : na, nL >= 2 ? array.get(links, 1) : na, nL >= 4 ? array.get(links, 2) : na, nL >= 4 ? array.get(links, 3) : na, array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), array.get(tp, FVR_TP_COUNT + 1), array.get(tp, FVR_TP_COUNT), float(na))
 
 // @function Packs the state array of §7.3: the header, the current range while FORMING or PENDING, the ledger (oldest end
 // first) and the debug tail.
@@ -489,18 +498,27 @@ fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, fl
 // @param rN The joined bar count.
 // @param rShift The last shift code.
 // @param tp The tap state (layout FVR_TP_*). It is only read.
+// @param links The current range's links: key and ov per link (§6.2). It is only read.
 // @param led The ledger, FVR_RECORD_SIZE floats per ended range. It is only read.
 // @returns The state array.
-fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, array<float> tp, array<float> led) =>
+fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, array<float> tp, array<float> links, array<float> led) =>
     bool hasRange = rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
     int nLed = array.size(led) / FVR_RECORD_SIZE
     array<float> st = array.from(float(version), float(phase), float(d), x, org, float(kStart), float(kEnd), kLo, kHi, float(kN), float(warm), float((hasRange ? 1 : 0) + nLed))
     if hasRange
-        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp))
+        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, links))
     array.concat(st, led)
     // Debug tail: no cancelled candidates are stored yet (§10.4).
     array.push(st, 0.0)
     st
+
+// @function The frozen active edges of a range record (concept §1.1).
+// @param a The array that holds the record (the ledger or the state array). It is only read.
+// @param b The record's offset in a.
+// @param bounds The active boundary: FVR_BD_CORE, FVR_BD_FULL or FVR_BD_TAPS.
+// @returns [bottom, top].
+fvrLedEdges(array<float> a, int b, int bounds) =>
+    [fvrPick(bounds, array.get(a, b + FVR_RC_CBOT), array.get(a, b + FVR_RC_FBOT), array.get(a, b + FVR_RC_EBOT)), fvrPick(bounds, array.get(a, b + FVR_RC_CTOP), array.get(a, b + FVR_RC_FTOP), array.get(a, b + FVR_RC_ETOP))]
 
 // @function The relevance step of the ledger (concept §5.3) for one slot bar: inside test, acceptance, seen sides and
 // CONSUMED.
@@ -508,9 +526,10 @@ fvrPackState(int version, int phase, int d, float x, float org, int kStart, int 
 // @param bounds The active boundary: FVR_BD_CORE, FVR_BD_FULL or FVR_BD_TAPS.
 // @param c The slot bar's close.
 // @param idx The slot bar index.
+// @param tOpen The slot bar's open time, the re-entry time of a range first entered on this bar.
 // @param tClose The slot bar's close time, the cut time of a range consumed on this bar.
 // @returns The sum of the REENTRY, ACCEPTED and CONSUMED flags set on this bar, each at most once.
-fvrRelevanceStep(array<float> led, int bounds, float c, int idx, int tClose) =>
+fvrRelevanceStep(array<float> led, int bounds, float c, int idx, int tOpen, int tClose) =>
     int ev = 0
     int nLed = array.size(led) / FVR_RECORD_SIZE
     if nLed > 0
@@ -518,8 +537,7 @@ fvrRelevanceStep(array<float> led, int bounds, float c, int idx, int tClose) =>
             int b = i * FVR_RECORD_SIZE
             int rel = int(array.get(led, b + FVR_RC_REL))
             if rel != FVR_REL_CONSUMED
-                float bot = fvrPick(bounds, array.get(led, b + FVR_RC_CBOT), array.get(led, b + FVR_RC_FBOT), array.get(led, b + FVR_RC_EBOT))
-                float top = fvrPick(bounds, array.get(led, b + FVR_RC_CTOP), array.get(led, b + FVR_RC_FTOP), array.get(led, b + FVR_RC_ETOP))
+                [bot, top] = fvrLedEdges(led, b, bounds)
                 float vr = array.get(led, b + FVR_RC_VR)
                 if c >= bot and c <= top
                     float run = array.get(led, b + FVR_RC_RUN) + 1
@@ -527,6 +545,7 @@ fvrRelevanceStep(array<float> led, int bounds, float c, int idx, int tClose) =>
                     if rel == FVR_REL_UNTESTED
                         rel := FVR_REL_TESTED
                         ev := fvrAddFlag(ev, FVR_EV_REENTRY)
+                        array.set(led, b + FVR_RC_REENTRY, tOpen)
                     if run >= 2
                         // The second and every later consecutive close inside is an acceptance event.
                         array.set(led, b + FVR_RC_ACC, idx)
@@ -546,6 +565,61 @@ fvrRelevanceStep(array<float> led, int bounds, float c, int idx, int tClose) =>
                     array.set(led, b + FVR_RC_CUT, tClose)
                     ev := fvrAddFlag(ev, FVR_EV_CONSUMED)
                 array.set(led, b + FVR_RC_REL, rel)
+    ev
+
+// @function The overlap share ov of two ranges (concept §6.2): the height of their intersection over the smaller height.
+// @param nB The bottom edge of the first range.
+// @param nT The top edge of the first range.
+// @param oB The bottom edge of the second range.
+// @param oT The top edge of the second range.
+// @param tick The symbol's tick size, the smallest reference height.
+// @returns ov, 0 if the ranges do not intersect.
+fvrOverlap(float nB, float nT, float oB, float oT, float tick) =>
+    float lo = math.max(nB, oB)
+    float hi = math.min(nT, oT)
+    hi < lo ? 0.0 : (hi - lo) / math.max(math.min(nT - nB, oT - oB), tick)
+
+// @function The overlap step (concept §6.2) for one bar on which the current range is FORMING: the existing links get
+// their current ov, then new links are added, the unlinked ended range with the largest ov first, up to FVR_MAX_LINKS.
+// A new link makes the ended range ACCEPTED and resets its age.
+// @param led The ledger, FVR_RECORD_SIZE floats per ended range, oldest end first. Changed in place.
+// @param links The current range's links: key and ov per link. Changed in place, larger ov first.
+// @param bounds The active boundary: FVR_BD_CORE, FVR_BD_FULL or FVR_BD_TAPS.
+// @param nB The current range's bottom edge after the bar.
+// @param nT The current range's top edge after the bar.
+// @param tick The symbol's tick size.
+// @param idx The slot bar index.
+// @returns The sum of the LINK and ACCEPTED flags set on this bar, each at most once.
+fvrOverlapStep(array<float> led, array<float> links, int bounds, float nB, float nT, float tick, int idx) =>
+    int ev = 0
+    int nLed = array.size(led) / FVR_RECORD_SIZE
+    if nLed > 0
+        for pass = 1 to FVR_MAX_LINKS
+            int best = -1
+            float bestOv = 0.0
+            for i = 0 to nLed - 1
+                int b = i * FVR_RECORD_SIZE
+                [oB, oT] = fvrLedEdges(led, b, bounds)
+                float ov = fvrOverlap(nB, nT, oB, oT, tick)
+                // Keys are timestamps and ov is at most 1, so a key is never found at an ov position.
+                int at = array.indexof(links, array.get(led, b + FVR_RC_KEY))
+                if at >= 0
+                    array.set(links, at + 1, ov)
+                else if array.size(links) < 2 * FVR_MAX_LINKS and array.get(led, b + FVR_RC_REL) != FVR_REL_CONSUMED and ov >= FVR_OV_MIN and ov > bestOv
+                    best := b
+                    bestOv := ov
+            if best >= 0
+                array.push(links, array.get(led, best + FVR_RC_KEY))
+                array.push(links, bestOv)
+                ev := fvrAddFlag(ev, FVR_EV_LINK)
+                if array.get(led, best + FVR_RC_REL) != FVR_REL_ACCEPTED
+                    array.set(led, best + FVR_RC_REL, FVR_REL_ACCEPTED)
+                    ev := fvrAddFlag(ev, FVR_EV_ACCEPTED)
+                array.set(led, best + FVR_RC_ACC, idx)
+    // The link with the larger current ov comes first.
+    if array.size(links) == 4 and array.get(links, 3) > array.get(links, 1)
+        array.insert(links, 0, array.pop(links))
+        array.insert(links, 0, array.pop(links))
     ev
 
 // @function Expiry and retention of the ledger (concept §5.3, §5.4). First every record whose age (slot bars since its
@@ -582,8 +656,8 @@ fvrPrune(array<float> led, int nKeep, int idx, int horizon) =>
 
 // ---- Engine (concept §11.5) ----
 // @function The engine of one timeframe slot (concept §11.5): a deterministic state machine over the slot's confirmed bars.
-// M4 scope: sections 1 to 5 (units, impulses, candidates, forming, taps, breakouts, pending, quiet endings, and the
-// ledger of ended ranges with relevance and retention). Overlap links (section 6) follow in M5.
+// M5 scope: sections 1 to 6 (units, impulses, candidates, forming, taps, breakouts, pending, quiet endings, the
+// ledger of ended ranges with relevance and retention, and overlap links).
 // Call it unconditionally on every bar of its slot. barstate flags decide only when the state is exported.
 // @param o The slot bar's open.
 // @param h The slot bar's high.
@@ -666,6 +740,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var array<float> led = array.new<float>()
     var int rBoIdx = na
     var int rExit = 0
+    // Overlap links of the current range (§6.2): key and ov per link, larger ov first.
+    var array<float> rLinks = array.new<float>()
     if reset
         cnt := 0
         array.clear(trWin)
@@ -703,6 +779,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         array.clear(led)
         rBoIdx := na
         rExit := 0
+        array.clear(rLinks)
 
     // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
     bool counted = not na(c) and tOpen >= startTime
@@ -725,7 +802,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Request sites export the state after t-1, packed before this bar is processed (§7.2).
     array<float> state = na
     if not exportAfter and barstate.islast
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, led)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, rLinks, led)
 
     int ev = 0
     int shift = 0
@@ -738,7 +815,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     float kCB = na
     float kCT = na
     if counted
-        // A range that ended on the previous bar leaves the engine (the ledger follows in M4).
+        // A range that ended on the previous bar leaves the engine; it is in the ledger since then.
         if rStatus >= FVR_ST_BROKEN
             rStatus := FVR_ST_NONE
             rKey := na
@@ -752,6 +829,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             rFT := na
             rVR := na
             fvrTapReset(tp)
+            array.clear(rLinks)
         // Step 2: warm-up (§3.1).
         if phase == FVR_PH_WARMUP and not na(v)
             phase := FVR_PH_IDLE
@@ -761,7 +839,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         bool clearCand = false
         // Step 3: relevance of the ended ranges (§5.3). A range that ends on this bar is evaluated from the next bar on.
         if live
-            ev += fvrRelevanceStep(led, bounds, c, idx, tClose)
+            ev += fvrRelevanceStep(led, bounds, c, idx, tOpen, tClose)
         // Step 4: pending check (§4.3), with the frozen edges.
         if live and rStatus == FVR_ST_PENDING
             rPendK += 1
@@ -1095,6 +1173,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rHistB := array.from(cb)
                     rHistT := array.from(ct)
                     array.clear(exWin)
+                    array.clear(rLinks)
                 else if kN >= FVR_CAND_TIMEOUT * m
                     // Rule 6: timeout.
                     phase := FVR_PH_IDLE
@@ -1108,12 +1187,15 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     array.clear(kTr)
                     array.clear(kSqL)
                     array.clear(kSqH)
+        // Step 6: overlap links of a FORMING range (§6.2), with its active edges after the bar.
+        if live and rStatus == FVR_ST_FORMING
+            ev += fvrOverlapStep(led, rLinks, bounds, fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE)), fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1)), tick, idx)
         // A range that ended enters the ledger and frees its arrays now; its scalars stay visible on this bar (§5.2).
         if rStatus >= FVR_ST_BROKEN
             int side = rStatus == FVR_ST_BROKEN ? rBoDir : rStatus == FVR_ST_LEFT ? rExit : 0
             int seen = side > 0 ? 1 : side < 0 ? 2 : 0
             int accIdx = rStatus == FVR_ST_BROKEN ? rBoIdx : idx
-            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, tp))
+            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, tp, rLinks))
             array.clear(rBLo)
             array.clear(rBHi)
             array.clear(rTr)
@@ -1138,7 +1220,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         lastT := tOpen
     // The native call exports the state after this bar (§7.2); the harness can export it after every bar.
     if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory) or exportAll
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, led)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, rLinks, led)
 
     bool hasRange = rStatus != FVR_ST_NONE
     array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT, rRec)
@@ -1146,11 +1228,14 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     float outTT = hasRange ? array.get(tp, FVR_TP_EDGE + 1) : na
     int tapsT = hasRange ? int(array.get(tp, FVR_TP_COUNT + 1)) : 0
     int tapsB = hasRange ? int(array.get(tp, FVR_TP_COUNT)) : 0
-    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, int(na), float(na), warm, outTB, outTT, tapsT, tapsB, state, dbg]
+    bool hasLink = hasRange and array.size(rLinks) > 0
+    int linkKey = hasLink ? int(array.get(rLinks, 0)) : int(na)
+    float linkOv = hasLink ? array.get(rLinks, 1) : na
+    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, linkKey, linkOv, warm, outTB, outTT, tapsT, tapsB, state, dbg]
 
 // ==== ENGINE END ====
 
-// ---- Inputs (concept §9; M4 subset) ----
+// ---- Inputs (concept §9; M5 subset) ----
 string iBounds    = input.string("Core", "Boundaries", options = ["Core", "Taps", "Full"], tooltip = "Core: the zone where most candle bodies of the range lie. Taps: the widest zone the Core has covered, moved out to levels where price has turned twice. Full: from the lowest low to the highest high of the range.")
 float  iK         = input.float(3.0, "Impulse size (K)", minval = 2.0, maxval = 6.0, step = 0.25, tooltip = "One-bar impulse threshold in units of V, the median true range of the last 100 bars.")
 int    iM         = input.int(6, "Minimum range bars (M)", minval = 4, maxval = 30, tooltip = "A range forms after at least this many bars of sideways trading after an impulse.")
@@ -1159,6 +1244,7 @@ int    iKeep      = input.int(10, "Ranges kept per timeframe", minval = 1, maxva
 int    iHorizon   = input.int(500, "Relevance horizon (bars)", minval = 50, maxval = 5000, tooltip = "An ended range disappears after this many bars without price trading in it.")
 bool   iAlertForm = input.bool(true, "Alert: range forming", tooltip = "Sends an alert when a range forms. Create one TradingView alert with the condition \"Any alert() function call\".")
 bool   iAlertBo   = input.bool(true, "Alert: breakout", tooltip = "Sends an alert when a range breaks out, and when a breakout fails because the close returns inside the range within 3 bars.")
+bool   iAlertRe   = input.bool(false, "Alert: price in former range", tooltip = "Sends an alert when price first closes inside a past range that it had not come back to since the range ended. Such a range is where price often stops and trades sideways again.")
 bool   iShowCand  = input.bool(true, "Show candidates", tooltip = "Draws a faint outline while bars after an impulse are being tested as a range.")
 string iSecond    = input.string("None", "Second boundary", options = ["None", "Core", "Taps", "Full"], tooltip = "Outlines another pair of edges of the current range and of past ranges.")
 string GRP_TAPS   = "Taps"
@@ -1244,20 +1330,27 @@ fvrRelName(int rel) =>
 int startTime = iUseStart ? iStart : 0
 [eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, bounds, startTime, syminfo.mintick, na, iKeep, iHorizon, true, false, false)
 
-// ---- Renderer (concept §10.1; M4: candidate, current range and ended ranges of slot 1) ----
+// ---- Renderer (concept §10.1, §6.3; M5: candidate, current range, ended ranges and overlap bands of slot 1) ----
 // Draws only from the exported state, only in confirmed executions and only when the state version changes.
 var int firstTime = time
 var float rendered = 0
 var box candBox  = box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100))
 var box rangeBox = box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100))
 var box otherBox = box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100))
-// Box pool of the ended ranges: one main box and one second-boundary box per kept range (§10.5).
+// Box pools (§10.5): per kept ended range one main box, one second-boundary box and two overlap bands; two overlap bands
+// for the current range.
 var array<box> ledBoxes = array.new<box>()
 var array<box> ledOthers = array.new<box>()
+var array<box> ledBands = array.new<box>()
+var array<box> curBands = array.new<box>()
 if barstate.isfirst
     for i = 1 to 30
         array.push(ledBoxes, box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100)))
         array.push(ledOthers, box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100)))
+        for j = 1 to FVR_MAX_LINKS
+            array.push(ledBands, box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100)))
+    for j = 1 to FVR_MAX_LINKS
+        array.push(curBands, box.new(na, na, na, na, xloc = xloc.bar_time, border_color = color.new(iColor1, 100), bgcolor = color.new(iColor1, 100)))
 string tfText = fvrTfLabel(timeframe.period)
 
 // @function Hides a pooled box by clearing its corners and text.
@@ -1277,6 +1370,53 @@ fvrHide(box b) =>
 fvrPlace(box b, int left, int right, float top, float bottom) =>
     box.set_lefttop(b, math.max(left, firstTime), top)
     box.set_rightbottom(b, right, bottom)
+
+// @function Finds a range record by its key in the state array (concept §7.3).
+// @param st The state array. It is only read.
+// @param key The record's key.
+// @returns The record's offset in st, or -1 if no record has this key.
+fvrFindRecord(array<float> st, float key) =>
+    int nRec = int(array.get(st, 11))
+    int found = -1
+    if not na(key) and nRec > 0
+        for i = 0 to nRec - 1
+            int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
+            if found < 0 and array.get(st, b + FVR_RC_KEY) == key
+                found := b
+    found
+
+// @function Places or hides the overlap band of one link of a range (concept §6.3): the intersection of the range and
+// the linked ended range, from the range's start to rightT. It is hidden while the intersection is empty or the linked
+// range is no longer in the state.
+// @param bx The pooled band box.
+// @param st The state array. It is only read.
+// @param b The offset of the linking range's record in st.
+// @param j The link number, 0 or 1.
+// @param rightT The band's right edge time.
+fvrBand(box bx, array<float> st, int b, int j, int rightT) =>
+    float key = array.get(st, b + FVR_RC_L1KEY + 2 * j)
+    int o = fvrFindRecord(st, key)
+    bool shown = false
+    if o >= 0
+        [nB, nT] = fvrLedEdges(st, b, bounds)
+        [oB, oT] = fvrLedEdges(st, o, bounds)
+        float lo = math.max(nB, oB)
+        float hi = math.min(nT, oT)
+        if hi > lo
+            float ov = array.get(st, b + FVR_RC_L1OV + 2 * j)
+            fvrPlace(bx, int(array.get(st, b + FVR_RC_KEY)), rightT, hi, lo)
+            box.set_border_color(bx, iColor1)
+            box.set_border_style(bx, line.style_dotted)
+            box.set_border_width(bx, 2)
+            box.set_bgcolor(bx, color.new(iColor1, 55))
+            box.set_text(bx, "overlaps " + tfText + " range from " + str.format_time(int(key), "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(math.round(ov * 100)) + "%)")
+            box.set_text_size(bx, size.tiny)
+            box.set_text_color(bx, iColor1)
+            box.set_text_halign(bx, text.align_left)
+            box.set_text_valign(bx, text.align_bottom)
+            shown := true
+    if not shown
+        fvrHide(bx)
 
 if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
     rendered := array.get(eState, 0)
@@ -1318,12 +1458,13 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
         int tapsB = int(array.get(eState, b0 + FVR_RC_TAPS_B))
         string mig = fvrHasFlag(sh, FVR_SHIFT_MIG_UP) ? ", migrating up" : fvrHasFlag(sh, FVR_SHIFT_MIG_DOWN) ? ", migrating down" : ""
         string taps = iShowTaps ? ", taps " + str.tostring(tapsT) + "/" + str.tostring(tapsB) + (tapsT >= iMature and tapsB >= iMature ? ", mature" : "") : ""
+        string inOld = not na(array.get(eState, b0 + FVR_RC_L1KEY)) ? ", in old value" : ""
         fvrPlace(rangeBox, key, endT, fvrPick(bounds, cT, fT, tT), fvrPick(bounds, cB, fB, tB))
         box.set_border_color(rangeBox, iColor1)
         box.set_border_style(rangeBox, pending ? line.style_dashed : line.style_solid)
         box.set_border_width(rangeBox, 2)
         box.set_bgcolor(rangeBox, color.new(iColor1, 80))
-        box.set_text(rangeBox, pending ? tfText + " breakout " + (boDir > 0 ? "up" : "down") + ", unconfirmed" : tfText + " forming, " + str.tostring(n) + " bars" + taps + mig)
+        box.set_text(rangeBox, pending ? tfText + " breakout " + (boDir > 0 ? "up" : "down") + ", unconfirmed" : tfText + " forming, " + str.tostring(n) + " bars" + taps + mig + inOld)
         box.set_text_size(rangeBox, size.tiny)
         box.set_text_color(rangeBox, iColor1)
         box.set_text_halign(rangeBox, text.align_left)
@@ -1336,12 +1477,20 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
             box.set_bgcolor(otherBox, color.new(iColor1, 100))
         else
             fvrHide(otherBox)
+        for j = 0 to FVR_MAX_LINKS - 1
+            fvrBand(array.get(curBands, j), eState, b0, j, endT)
     else
         fvrHide(rangeBox)
         fvrHide(otherBox)
+        for j = 0 to FVR_MAX_LINKS - 1
+            fvrHide(array.get(curBands, j))
     // Ended ranges (§10.1): from their start to the right edge of the chart, or to the cut time once consumed. Untested
-    // ranges are solid and stronger, tested and accepted ones dashed, consumed ones dotted and cut.
+    // ranges are solid and stronger, tested and accepted ones dashed, consumed ones dotted and cut. A range linked by
+    // the FORMING current range has a 2 px border; its own frozen bands end at its last joined bar (§6.3).
     int first = hasCur ? 1 : 0
+    bool curForming = hasCur and int(array.get(eState, b0 + FVR_RC_STATUS)) == FVR_ST_FORMING
+    float curL1 = curForming ? array.get(eState, b0 + FVR_RC_L1KEY) : na
+    float curL2 = curForming ? array.get(eState, b0 + FVR_RC_L2KEY) : na
     int nLed = nRec - first
     for i = 0 to array.size(ledBoxes) - 1
         box mb = array.get(ledBoxes, i)
@@ -1362,7 +1511,7 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
             box.set_extend(mb, consumed ? extend.none : extend.right)
             box.set_border_color(mb, iColor1)
             box.set_border_style(mb, rel == FVR_REL_UNTESTED ? line.style_solid : consumed ? line.style_dotted : line.style_dashed)
-            box.set_border_width(mb, 1)
+            box.set_border_width(mb, key == curL1 or key == curL2 ? 2 : 1)
             box.set_bgcolor(mb, color.new(iColor1, rel == FVR_REL_UNTESTED ? 88 : 92))
             box.set_text(mb, tfText)
             box.set_text_size(mb, size.tiny)
@@ -1378,9 +1527,13 @@ if barstate.isconfirmed and not na(eState) and array.get(eState, 0) != rendered
                 box.set_bgcolor(ob, color.new(iColor1, 100))
             else
                 fvrHide(ob)
+            for j = 0 to FVR_MAX_LINKS - 1
+                fvrBand(array.get(ledBands, i * FVR_MAX_LINKS + j), eState, b, j, int(array.get(eState, b + FVR_RC_END)))
         else
             fvrHide(mb)
             fvrHide(ob)
+            for j = 0 to FVR_MAX_LINKS - 1
+                fvrHide(array.get(ledBands, i * FVR_MAX_LINKS + j))
 
 // ---- Alerts (concept §8) ----
 // Native events are sent in the confirmed execution, once per bar close. All messages of a bar are joined into one call.
@@ -1412,7 +1565,7 @@ if barstate.isconfirmed and eEv != 0
     string tapCounts = "taps " + str.tostring(eTapsTop) + "/" + str.tostring(eTapsBot)
     string tapPart = iShowTaps ? " | " + tapCounts : ""
     if iAlertForm and fvrHasFlag(eEv, FVR_EV_FORMING)
-        msg += head + "RANGE FORMING after " + (eRDir > 0 ? "UP" : "DOWN") + " impulse | " + fvrEdges(aB, aT) + " | since " + str.format_time(eKey, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(eN) + " bars)" + tapPart
+        msg += head + "RANGE FORMING after " + (eRDir > 0 ? "UP" : "DOWN") + " impulse | " + fvrEdges(aB, aT) + " | since " + str.format_time(eKey, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(eN) + " bars)" + tapPart + (na(eLinkKey) ? "" : " | overlaps " + tfText + " range from " + str.format_time(eLinkKey, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(math.round(eLinkOv * 100)) + "%)")
     // A range becomes mature on the bar where both tap counts first reach iMature. Tap counts never fall within a range.
     if iAlertMat and eStatus == FVR_ST_FORMING and matureNow and not (maturePrev and sameRange)
         msg += (msg == "" ? "" : "\n") + head + "RANGE MATURE | " + fvrEdges(aB, aT) + " | " + tapCounts
@@ -1423,6 +1576,16 @@ if barstate.isconfirmed and eEv != 0
         // The frozen edges and direction are the ones of the previous bar: the failed bar can join and move the edges,
         // and it can break out again.
         msg += (msg == "" ? "" : "\n") + head + "BREAKOUT " + (prevBoDir > 0 ? "UP" : "DOWN") + " FAILED | back inside " + fvrEdges(prevB, prevT) + " | close " + fvrPrice(eC)
+    // Price in former range (§6.1): one line per ended range first entered on this bar. The state is exported on every
+    // confirmed live bar, so it is there whenever the alert can be sent.
+    if iAlertRe and fvrHasFlag(eEv, FVR_EV_REENTRY) and not na(eState)
+        int nRec = int(array.get(eState, 11))
+        for i = 0 to nRec - 1
+            int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
+            if array.get(eState, b + FVR_RC_REENTRY) == eTOpen
+                [oB, oT] = fvrLedEdges(eState, b, bounds)
+                string oTaps = iShowTaps ? " | taps " + str.tostring(array.get(eState, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(eState, b + FVR_RC_TAPS_B)) : ""
+                msg += (msg == "" ? "" : "\n") + head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range from " + str.format_time(int(array.get(eState, b + FVR_RC_KEY)), "yyyy-MM-dd HH:mm", syminfo.timezone) + " to " + str.format_time(int(array.get(eState, b + FVR_RC_END)), "yyyy-MM-dd HH:mm", syminfo.timezone) + " | close " + fvrPrice(eC) + oTaps
     if msg != ""
         alert(msg, alert.freq_once_per_bar_close)
         if iDebug
@@ -1486,10 +1649,21 @@ if iDebug and barstate.isconfirmed
         if vMismatch
             dbgVMismatches += 1
     if eEv != 0
-        string edges = eStatus != FVR_ST_NONE ? " | Core " + str.tostring(eCBot, format.mintick) + " - " + str.tostring(eCTop, format.mintick) + " | Full " + str.tostring(eFBot, format.mintick) + " - " + str.tostring(eFTop, format.mintick) + " | Taps " + str.tostring(eTapBot, format.mintick) + " - " + str.tostring(eTapTop, format.mintick) + " | n " + str.tostring(eN) + " | taps " + str.tostring(eTapsTop) + "/" + str.tostring(eTapsBot) : ""
+        string edges = eStatus != FVR_ST_NONE ? " | Core " + str.tostring(eCBot, format.mintick) + " - " + str.tostring(eCTop, format.mintick) + " | Full " + str.tostring(eFBot, format.mintick) + " - " + str.tostring(eFTop, format.mintick) + " | Taps " + str.tostring(eTapBot, format.mintick) + " - " + str.tostring(eTapTop, format.mintick) + " | n " + str.tostring(eN) + " | taps " + str.tostring(eTapsTop) + "/" + str.tostring(eTapsBot) + (na(eLinkKey) ? "" : " | link " + str.format_time(eLinkKey, "yyyy-MM-dd HH:mm", "UTC") + " " + str.tostring(math.round(eLinkOv * 100)) + "%") : ""
         array.push(dbgEvents, str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") + " | " + fvrEventNames(eEv) + " | " + fvrPhaseName(ePhase) + edges)
         if array.size(dbgEvents) > 40
             array.shift(dbgEvents)
+// @function The links of a range record for the debug output, such as " | link 2026-12-10 21:00 71%".
+// @param st The state array. It is only read.
+// @param b The record's offset in st.
+// @returns The text, empty without links.
+fvrLinkText(array<float> st, int b) =>
+    string s = ""
+    for j = 0 to FVR_MAX_LINKS - 1
+        float key = array.get(st, b + FVR_RC_L1KEY + 2 * j)
+        if not na(key)
+            s += " | link " + str.format_time(int(key), "yyyy-MM-dd HH:mm", "UTC") + " " + str.tostring(math.round(array.get(st, b + FVR_RC_L1OV + 2 * j) * 100)) + "%"
+    s
 // The ledger rows are built whenever a state is exported, so they show the last confirmed bar even on a live bar,
 // which exports no state. Age counts slot bars since the last acceptance event.
 var array<string> dbgLedger = array.new<string>()
@@ -1505,7 +1679,8 @@ if iDebug and barstate.isconfirmed and not na(eState)
             float lT = fvrPick(bounds, array.get(eState, b + FVR_RC_CTOP), array.get(eState, b + FVR_RC_FTOP), array.get(eState, b + FVR_RC_ETOP))
             int age = int(dCnt - 1 - array.get(eState, b + FVR_RC_ACC))
             float cut = array.get(eState, b + FVR_RC_CUT)
-            array.push(dbgLedger, "LEDGER " + str.format_time(int(array.get(eState, b + FVR_RC_KEY)), "yyyy-MM-dd HH:mm", "UTC") + " | " + fvrStatusName(int(array.get(eState, b + FVR_RC_STATUS))) + " | " + fvrRelName(int(array.get(eState, b + FVR_RC_REL))) + " | " + iBounds + " " + str.tostring(lB, format.mintick) + " - " + str.tostring(lT, format.mintick) + " | n " + str.tostring(array.get(eState, b + FVR_RC_N)) + " | taps " + str.tostring(array.get(eState, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(eState, b + FVR_RC_TAPS_B)) + " | age " + str.tostring(age) + " | seen " + str.tostring(array.get(eState, b + FVR_RC_SEEN)) + (na(cut) ? "" : " | cut " + str.format_time(int(cut), "yyyy-MM-dd HH:mm", "UTC")))
+            float reT = array.get(eState, b + FVR_RC_REENTRY)
+            array.push(dbgLedger, "LEDGER " + str.format_time(int(array.get(eState, b + FVR_RC_KEY)), "yyyy-MM-dd HH:mm", "UTC") + " | " + fvrStatusName(int(array.get(eState, b + FVR_RC_STATUS))) + " | " + fvrRelName(int(array.get(eState, b + FVR_RC_REL))) + " | " + iBounds + " " + str.tostring(lB, format.mintick) + " - " + str.tostring(lT, format.mintick) + " | n " + str.tostring(array.get(eState, b + FVR_RC_N)) + " | taps " + str.tostring(array.get(eState, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(eState, b + FVR_RC_TAPS_B)) + " | age " + str.tostring(age) + " | seen " + str.tostring(array.get(eState, b + FVR_RC_SEEN)) + (na(cut) ? "" : " | cut " + str.format_time(int(cut), "yyyy-MM-dd HH:mm", "UTC")) + fvrLinkText(eState, b) + (na(reT) ? "" : " | re-entry " + str.format_time(int(reT), "yyyy-MM-dd HH:mm", "UTC")))
 var table dbgTable = table.new(position.bottom_right, 1, 82, border_width = 1)
 if iDebug and barstate.islast
     table.cell(dbgTable, 0, 0, "FVR debug | V checks: " + str.tostring(dbgVMismatches) + " of " + str.tostring(dbgVChecks) + " mismatched | phase " + fvrPhaseName(ePhase), text_size = size.tiny, text_halign = text.align_left)
