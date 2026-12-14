@@ -1,0 +1,54 @@
+//@version=6
+// Probe P4 (concept §12.3): do D and W bars end on chart-bar boundaries?
+// Use: add to a 15m and a 1H chart of a forex pair, an exchange-session market (an index or a stock) and a crypto pair.
+// Pass: 0 D and W mismatches on each chart. Read the result table (bottom left).
+indicator("FVR probe P4: session alignment", overlay = false)
+
+// On the first chart bar of a new D or W bar, the previous D or W bar must not end inside a chart bar: its close must
+// not lie before the close of the last chart bar, nor after the open of the next one. A close that lies in a trading
+// pause between the two (for example a Friday close) is aligned; it is counted as "in a pause".
+int dClose = time_close("D")
+int wClose = time_close("W")
+bool newD = timeframe.change("D")
+bool newW = timeframe.change("W")
+
+var int dChecks = 0
+var int dMismatches = 0
+var int dPause = 0
+var int wChecks = 0
+var int wMismatches = 0
+var int wPause = 0
+var array<string> dExamples = array.new<string>()
+var array<string> wExamples = array.new<string>()
+example(array<string> a, int closeTime) =>
+    string e = str.format_time(closeTime, "E yyyy-MM-dd HH:mm", "UTC") + " vs chart " + str.format_time(time_close[1], "E HH:mm", "UTC") + " (next bar " + str.format_time(time, "E HH:mm", "UTC") + ")"
+    array.push(a, e)
+    if array.size(a) > 4
+        array.shift(a)
+if barstate.isconfirmed and newD and not na(dClose[1]) and not na(time_close[1])
+    dChecks += 1
+    if dClose[1] < time_close[1] or dClose[1] > time
+        dMismatches += 1
+        example(dExamples, dClose[1])
+    else if dClose[1] != time_close[1]
+        dPause += 1
+if barstate.isconfirmed and newW and not na(wClose[1]) and not na(time_close[1])
+    wChecks += 1
+    if wClose[1] < time_close[1] or wClose[1] > time
+        wMismatches += 1
+        example(wExamples, wClose[1])
+    else if wClose[1] != time_close[1]
+        wPause += 1
+
+plot(dChecks, "D checks")
+plot(dMismatches, "D mismatches")
+plot(wChecks, "W checks")
+plot(wMismatches, "W mismatches")
+
+var table tb = table.new(position.bottom_left, 1, 10, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    table.cell(tb, 0, 0, "P4 " + syminfo.tickerid + " " + timeframe.period + " | " + (dMismatches == 0 and wMismatches == 0 ? "PASS" : "FAIL") + " | D " + str.tostring(dMismatches) + " of " + str.tostring(dChecks) + " mismatched (" + str.tostring(dPause) + " in a pause) | W " + str.tostring(wMismatches) + " of " + str.tostring(wChecks) + " mismatched (" + str.tostring(wPause) + " in a pause)", text_color = color.white, text_halign = text.align_left)
+    for [i, e] in dExamples
+        table.cell(tb, 0, 1 + i, "D close " + e, text_color = color.white, text_halign = text.align_left)
+    for [i, e] in wExamples
+        table.cell(tb, 0, 5 + i, "W close " + e, text_color = color.white, text_halign = text.align_left)

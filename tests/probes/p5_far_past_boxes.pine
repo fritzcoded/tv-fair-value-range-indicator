@@ -1,0 +1,13 @@
+//@version=6
+// Probe P5 (concept §12.3): is a box drawn when its left edge lies before the first chart bar?
+// Use: add to any chart and scroll to the left end of the loaded history.
+// Pass: the box is visible from the first chart bar on (clipped), and its text is shown.
+indicator("FVR probe P5: far-past boxes", overlay = true, max_boxes_count = 10)
+
+var int firstTime = time
+float hi = ta.highest(high, 20)
+float lo = ta.lowest(low, 20)
+if barstate.islast
+    int leftEdge = firstTime - 30 * 24 * 60 * 60 * 1000
+    box.new(leftEdge, hi, time, lo, xloc = xloc.bar_time, border_color = color.orange, bgcolor = color.new(color.orange, 85), text = "P5: left edge 30 days before the first bar", text_size = size.small, text_halign = text.align_left, text_valign = text.align_top)
+    log.info("P5 first bar {0} | box left edge {1}", str.format_time(firstTime, "yyyy-MM-dd HH:mm", "UTC"), str.format_time(leftEdge, "yyyy-MM-dd HH:mm", "UTC"))

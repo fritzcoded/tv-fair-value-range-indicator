@@ -1,0 +1,79 @@
+//@version=6
+// Probe P3 (concept §12.3): on which chart bar do requested 60, 240 and D fields change, compared with timeframe.change()?
+// Use: add to a 15m chart. Check history, Bar Replay and a live session. Read the markers and the result table (bottom left).
+// For a quick live check, set the timeframes to 5, 15 and 60 on a 1-minute chart.
+// Pass: on every history bar and every confirmed live or replay execution, each field changes on the first chart bar
+// of the next slot bar, on the same bar as timeframe.change(). Unconfirmed executions are recorded, not judged.
+indicator("FVR probe P3: snapshot timing", overlay = true)
+
+string iTf1 = input.timeframe("60", "Timeframe 1")
+string iTf2 = input.timeframe("240", "Timeframe 2")
+string iTf3 = input.timeframe("D", "Timeframe 3")
+
+flag(bool x) => x ? "1" : "0"
+
+// The open time of the last completed slot bar, in the non-repainting pattern.
+snap() => time[1]
+int t60 = request.security(syminfo.tickerid, iTf1, snap(), lookahead = barmerge.lookahead_on)
+int t240 = request.security(syminfo.tickerid, iTf2, snap(), lookahead = barmerge.lookahead_on)
+int tD = request.security(syminfo.tickerid, iTf3, snap(), lookahead = barmerge.lookahead_on)
+
+bool ch60 = t60 != t60[1]
+bool ch240 = t240 != t240[1]
+bool chD = tD != tD[1]
+bool tc60 = timeframe.change(iTf1)
+bool tc240 = timeframe.change(iTf2)
+bool tcD = timeframe.change(iTf3)
+
+plotshape(ch60, "60 field changed", shape.circle, location.top, color.blue, size = size.tiny)
+plotshape(tc60, "60 timeframe.change", shape.xcross, location.top, color.orange, size = size.tiny)
+plotshape(chD, "D field changed", shape.circle, location.bottom, color.blue, size = size.small)
+plotshape(tcD, "D timeframe.change", shape.xcross, location.bottom, color.orange, size = size.small)
+
+// Bars where a field has no previous value cannot be judged (a comparison with na is always false).
+int mismatches = (not na(t60[1]) and ch60 != tc60 ? 1 : 0) + (not na(t240[1]) and ch240 != tc240 ? 1 : 0) + (not na(tD[1]) and chD != tcD ? 1 : 0)
+int changes = (ch60 ? 1 : 0) + (ch240 ? 1 : 0) + (chD ? 1 : 0)
+var int histChanges = 0
+var int histMismatches = 0
+var string firstHistMismatch = ""
+// varip, so that every realtime or replay execution is counted, not only the confirmed one.
+varip int liveChecks = 0
+varip int liveConfirmed = 0
+varip int liveChanges = 0
+varip int confMismatches = 0
+varip int unconfMismatches = 0
+varip string firstConfMismatch = ""
+varip string firstUnconfMismatch = ""
+varip string tf3Events = ""
+string desc = str.format_time(time, "MM-dd HH:mm", "UTC") + " c" + flag(barstate.isconfirmed) + " n" + flag(barstate.isnew) + " | " + iTf1 + " " + flag(ch60) + "/" + flag(tc60) + " " + iTf2 + " " + flag(ch240) + "/" + flag(tc240) + " " + iTf3 + " " + flag(chD) + "/" + flag(tcD) + " | " + iTf3 + " field " + str.format_time(tD, "MM-dd HH:mm", "UTC")
+if barstate.ishistory
+    histChanges += changes
+    histMismatches += mismatches
+    if mismatches > 0 and firstHistMismatch == ""
+        firstHistMismatch := desc + " prev " + str.format_time(time[1], "MM-dd HH:mm", "UTC") + " | fields " + str.format_time(t60, "MM-dd HH:mm", "UTC") + "/" + str.format_time(t60[1], "MM-dd HH:mm", "UTC") + " " + str.format_time(t240, "MM-dd HH:mm", "UTC") + "/" + str.format_time(t240[1], "MM-dd HH:mm", "UTC")
+else
+    liveChecks += 1
+    liveChanges += changes
+    if barstate.isconfirmed
+        liveConfirmed += 1
+        if mismatches > 0
+            confMismatches += 1
+            if firstConfMismatch == ""
+                firstConfMismatch := desc
+        if chD or tcD
+            tf3Events := str.substring(tf3Events + " || " + desc, math.max(0, str.length(tf3Events + " || " + desc) - 220))
+    else if mismatches > 0
+        unconfMismatches += 1
+        if firstUnconfMismatch == ""
+            firstUnconfMismatch := desc
+plot(histMismatches + confMismatches, "mismatches so far", display = display.data_window)
+
+var table tb = table.new(position.bottom_left, 1, 6, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    bool pass = histMismatches == 0 and confMismatches == 0
+    table.cell(tb, 0, 0, "P3 | " + (pass ? "PASS" : "FAIL") + " | history: " + str.tostring(histChanges) + " changes, " + str.tostring(histMismatches) + " mismatches " + firstHistMismatch, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 1, "live or replay: " + str.tostring(liveChecks) + " executions, " + str.tostring(liveConfirmed) + " confirmed | mismatches: confirmed " + str.tostring(confMismatches) + ", unconfirmed " + str.tostring(unconfMismatches), text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 2, "first confirmed mismatch: " + firstConfMismatch, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 3, "first unconfirmed mismatch: " + firstUnconfMismatch, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 4, iTf3 + " events (confirmed): " + tf3Events, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 5, "fields now: " + iTf1 + " " + str.format_time(t60, "MM-dd HH:mm", "UTC") + " | " + iTf2 + " " + str.format_time(t240, "MM-dd HH:mm", "UTC") + " | " + iTf3 + " " + str.format_time(tD, "MM-dd HH:mm", "UTC"), text_color = color.white, text_halign = text.align_left)

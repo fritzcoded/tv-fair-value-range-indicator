@@ -1,0 +1,64 @@
+//@version=6
+// Probe P8 (concept §12.3): does `barstate.islast ? state : na` inside request.security() with lookahead_on arrive
+// exactly on the chart bars of the last slot bar, holding the state packed before that bar? Does it work in history,
+// Bar Replay and realtime without a runtime error?
+// Use: add to a 15m chart with "Timeframe" 60, then D. Check history, Bar Replay and a live session.
+// Pass: on history the state is present only on the chart bars of the last slot bar, its content matches the
+// per-bar fields of the same chart bar, and no runtime error occurs.
+indicator("FVR probe P8: state export", overlay = true)
+
+string iTf = input.timeframe("60", "Timeframe")
+
+engine() =>
+    var int n = 0
+    // Packed before this bar is processed, so the state describes the last completed slot bar.
+    array<float> st = barstate.islast ? array.from(float(time[1]), float(n)) : na
+    n += 1
+    [time[1], n[1], st]
+
+[tPrev, nPrev, st] = request.security(syminfo.tickerid, iTf, engine(), lookahead = barmerge.lookahead_on, calc_bars_count = 5000)
+bool has = not na(st)
+bool ok = has and array.get(st, 0) == tPrev and array.get(st, 1) == nPrev
+var int histBarsWithState = 0
+var int histBadBars = 0
+var int firstStateTime = na
+// varip, so that every realtime or replay execution is counted.
+varip int liveExec = 0
+varip int liveWithState = 0
+varip int liveBad = 0
+varip string lastLive = ""
+if barstate.ishistory
+    if has
+        histBarsWithState += 1
+        if na(firstStateTime)
+            firstStateTime := time
+        if not ok
+            histBadBars += 1
+else
+    liveExec += 1
+    if has
+        liveWithState += 1
+        if not ok
+            liveBad += 1
+    lastLive := str.format_time(time, "MM-dd HH:mm", "UTC") + " confirmed " + (barstate.isconfirmed ? "1" : "0") + " | state " + (has ? str.format_time(int(array.get(st, 0)), "MM-dd HH:mm", "UTC") + " n " + str.tostring(array.get(st, 1)) : "na") + " | fields " + str.format_time(tPrev, "MM-dd HH:mm", "UTC") + " n " + str.tostring(nPrev)
+plotshape(has, "state present", shape.diamond, location.top, ok ? color.green : color.red, size = size.tiny)
+plot(histBarsWithState + liveWithState, "chart bars with state", display = display.data_window)
+plot(histBadBars + liveBad, "chart bars with wrong state", display = display.data_window)
+
+// The chart bars of the last history slot bar are those whose own slot-bar open time equals the latest one seen in history.
+int slotOpen = request.security(syminfo.tickerid, iTf, time, lookahead = barmerge.lookahead_on)
+var int histSlotOpen = na
+var int histSlotBars = 0
+if barstate.ishistory
+    if na(histSlotOpen) or slotOpen != histSlotOpen
+        histSlotOpen := slotOpen
+        histSlotBars := 0
+    histSlotBars += 1
+
+var table tb = table.new(position.bottom_left, 1, 4, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    bool pass = histBadBars == 0 and liveBad == 0 and histBarsWithState > 0 and histBarsWithState == histSlotBars and firstStateTime == histSlotOpen
+    table.cell(tb, 0, 0, "P8 " + iTf + " | " + (pass ? "PASS" : "FAIL") + " | history: " + str.tostring(histBarsWithState) + " bars with state, " + str.tostring(histBadBars) + " wrong", text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 1, "history chart bars in the last history slot bar " + str.tostring(histSlotBars) + " | first state on " + (na(firstStateTime) ? "none" : str.format_time(firstStateTime, "MM-dd HH:mm", "UTC")) + " | its open " + str.format_time(histSlotOpen, "MM-dd HH:mm", "UTC"), text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 2, "live or replay: " + str.tostring(liveExec) + " executions, " + str.tostring(liveWithState) + " with state, " + str.tostring(liveBad) + " wrong", text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 3, "last live: " + lastLive, text_color = color.white, text_halign = text.align_left)
