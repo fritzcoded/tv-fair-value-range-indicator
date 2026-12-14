@@ -1,0 +1,90 @@
+//@version=6
+// Probe P7 (concept §12.3): does a 24-element request site with an array compile, and what does the full load cost?
+// The dummy engine does the same kind of work per bar as the real one: sorted inserts into arrays of up to 300 values,
+// a coverage pass with binary searches, a 690-float ledger and the state array on the last bar.
+// Use: compile it, add it to a 15m chart with the longest history and run the Pine Profiler.
+// Raise "Work factor" until the script fails, to find the account's limit.
+// Pass: it compiles, and the time with work factor 1 is at most half of the measured limit.
+indicator("FVR probe P7: structure and cost", overlay = true)
+
+int  iWork  = input.int(1, "Work factor", minval = 1, maxval = 50)
+int  iBars  = input.int(5000, "Requested history (slot bars)", minval = 100, maxval = 20000)
+bool iSlot2 = input.bool(true, "Slot 2 (60)")
+bool iSlot3 = input.bool(true, "Slot 3 (240)")
+bool iSlot4 = input.bool(true, "Slot 4 (D)")
+
+lowerBound(array<float> a, float x) =>
+    int lo = 0
+    int hi = array.size(a)
+    while lo < hi
+        int mid = math.floor((lo + hi) / 2)
+        if array.get(a, mid) < x
+            lo := mid + 1
+        else
+            hi := mid
+    lo
+
+upperBound(array<float> a, float x) =>
+    int lo = 0
+    int hi = array.size(a)
+    while lo < hi
+        int mid = math.floor((lo + hi) / 2)
+        if array.get(a, mid) <= x
+            lo := mid + 1
+        else
+            hi := mid
+    lo
+
+dummyEngine(float o, float h, float l, float c, int work) =>
+    var array<float> los = array.new<float>()
+    var array<float> his = array.new<float>()
+    var array<float> ledger = array.new<float>()
+    float bLo = math.min(o, c)
+    float bHi = math.max(o, c)
+    array.insert(los, upperBound(los, bLo), bLo)
+    array.insert(his, upperBound(his, bHi), bHi)
+    if array.size(los) > 300
+        array.remove(los, 0)
+        array.remove(his, 0)
+    int n = array.size(los)
+    int peak = 0
+    for w = 1 to work
+        for i = 0 to n - 1
+            float p = array.get(los, i)
+            peak := math.max(peak, upperBound(los, p) - lowerBound(his, p))
+    if array.size(ledger) < 690
+        array.push(ledger, c)
+    else
+        array.set(ledger, bar_index % 690, c)
+    array<float> st = barstate.islast ? array.copy(ledger) : na
+    [time, time_close, c, peak, n, bLo, bHi, c + 8 * syminfo.mintick, c + 9 * syminfo.mintick, c + 10 * syminfo.mintick, c + 11 * syminfo.mintick, c + 12 * syminfo.mintick, c + 13 * syminfo.mintick, c + 14 * syminfo.mintick, c + 15 * syminfo.mintick, c + 16 * syminfo.mintick, c + 17 * syminfo.mintick, c + 18 * syminfo.mintick, c + 19 * syminfo.mintick, c + 20 * syminfo.mintick, c + 21 * syminfo.mintick, c + 22 * syminfo.mintick, c + 23 * syminfo.mintick, st]
+
+snap(int work) =>
+    [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, st] = dummyEngine(open, high, low, close, work)
+    [f1[1], f2[1], f3[1], f4[1], f5[1], f6[1], f7[1], f8[1], f9[1], f10[1], f11[1], f12[1], f13[1], f14[1], f15[1], f16[1], f17[1], f18[1], f19[1], f20[1], f21[1], f22[1], f23[1], st]
+
+array<float> NA_STATE = na
+
+[n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, nst] = dummyEngine(open, high, low, close, iWork)
+[a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, ast] = if iSlot2
+    request.security(syminfo.tickerid, "60", snap(iWork), lookahead = barmerge.lookahead_on, calc_bars_count = iBars)
+else
+    [int(na), int(na), float(na), int(na), int(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), NA_STATE]
+[b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, bst] = if iSlot3
+    request.security(syminfo.tickerid, "240", snap(iWork), lookahead = barmerge.lookahead_on, calc_bars_count = iBars)
+else
+    [int(na), int(na), float(na), int(na), int(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), NA_STATE]
+[d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, dst] = if iSlot4
+    request.security(syminfo.tickerid, "D", snap(iWork), lookahead = barmerge.lookahead_on, calc_bars_count = iBars)
+else
+    [int(na), int(na), float(na), int(na), int(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), float(na), NA_STATE]
+
+// Use every site, so the compiler cannot drop any of them.
+float used = n3 + nz(a3) + nz(b3) + nz(d3) + nz(a23) + nz(b23) + nz(d23)
+plot(used, "sum of fields", display = display.data_window)
+plot(na(ast) ? na : array.size(ast), "slot 2 state size", display = display.data_window)
+plot(na(bst) ? na : array.size(bst), "slot 3 state size", display = display.data_window)
+plot(na(dst) ? na : array.size(dst), "slot 4 state size", display = display.data_window)
+var table tb = table.new(position.bottom_left, 1, 1, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    table.cell(tb, 0, 0, "P7 | bars " + str.tostring(bar_index + 1) + " | work " + str.tostring(iWork) + " | state sizes " + str.tostring(na(ast) ? -1 : array.size(ast)) + " " + str.tostring(na(bst) ? -1 : array.size(bst)) + " " + str.tostring(na(dst) ? -1 : array.size(dst)), text_color = color.white, text_halign = text.align_left)

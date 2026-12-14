@@ -1,0 +1,158 @@
+//@version=6
+// Fair Value Range (FVR)
+// Detects the range a market forms after an abnormal impulse.
+// Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
+// Status: milestone M1 (volatility unit and impulse scan). Ranges, breakouts, history and alerts follow in M2 to M6.
+indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
+
+// ==== ENGINE BEGIN ====
+// Everything between the ENGINE markers is copied verbatim into tests/harness/fvr_harness.pine.
+
+// ---- Engine constants (concept §9) ----
+int   FVR_V_MIN_BARS     = 20      // V is defined once 20 counted bars have closed (§1.2)
+int   FVR_V_MAX_BARS     = 100     // V uses at most the last 100 counted bars (§1.2)
+float FVR_V_FLOOR_TICKS  = 4.0     // V is at least 4 ticks (§1.2)
+int   FVR_IMPULSE_WINDOW = 8       // longest impulse window in bars (§2.1)
+float FVR_IMPULSE_EFF    = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
+
+// ---- Engine helpers (concept §11.4) ----
+
+// Nearest-rank median: the ceil(m/2)-th smallest of the m values. Returns na for an empty array.
+fvrMedian(array<float> values) =>
+    float result = na
+    int m = array.size(values)
+    if m > 0
+        array<float> sorted = array.copy(values)
+        array.sort(sorted, order.ascending)
+        result := array.get(sorted, math.ceil(m / 2.0) - 1)
+    result
+
+// Impulse scan (§2.1). cw holds the closes c_t, c_{t-1}, ..., c_{t-8}; an na entry ends the scan.
+// The scan takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
+// Returns [direction (+1, -1 or 0), window length N*, origin close O].
+fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
+    int dir = 0
+    int nStar = 0
+    float origin = na
+    int last = math.min(FVR_IMPULSE_WINDOW, array.size(cw) - 1)
+    float c = array.size(cw) > 0 ? array.get(cw, 0) : na
+    if last >= 1 and not na(c) and not na(u) and u > 0
+        float best = 0.0
+        float path = 0.0
+        float mx = na
+        float mn = na
+        for nn = 1 to last
+            float cn = array.get(cw, nn)
+            if na(cn)
+                break
+            path += math.abs(array.get(cw, nn - 1) - cn)
+            mx := nn == 1 ? cn : math.max(mx, cn)
+            mn := nn == 1 ? cn : math.min(mn, cn)
+            float delta = c - cn
+            float kn = math.max(k, 2.0 * k / 3.0 * math.sqrt(nn))
+            float er = path > 0 ? math.abs(delta) / path : 0.0
+            bool lead = delta > 0 ? c >= mx : delta < 0 ? c <= mn : false
+            if math.abs(delta) >= kn * u and er >= eff and lead and math.abs(delta) > best
+                best := math.abs(delta)
+                dir := delta > 0 ? 1 : -1
+                nStar := nn
+                origin := cn
+    [dir, nStar, origin]
+
+// ---- Engine (concept §11.5) ----
+// M1 scope: true range, volatility unit V, closes window cw and the impulse scan with U = V.
+// Call it unconditionally on every bar of its slot. It reads no barstate flags.
+//   o, h, l, c  the slot bar's prices          tOpen      the slot bar's open time
+//   k           impulse size K                 startTime  Calculation start; earlier bars are not counted
+//   tick        the symbol's tick size         vFixed     fixed V for the harness, na otherwise
+//   reset       harness only: reinitialise all state on this bar
+// Returns [counted, cnt (counted bars including this one), tr, v, scanDir, scanN, scanOrigin].
+fvrEngine(float o, float h, float l, float c, int tOpen, float k, int startTime, float tick, float vFixed, bool reset) =>
+    var int cnt = 0
+    var array<float> trWin = array.new<float>()
+    if reset
+        cnt := 0
+        array.clear(trWin)
+    // Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9).
+    bool counted = not na(c) and tOpen >= startTime
+    float c1 = c[1]
+    float tr = not counted ? na : (cnt == 0 or na(c1)) ? h - l : math.max(h, c1) - math.min(l, c1)
+    float v = not na(vFixed) ? vFixed : array.size(trWin) >= FVR_V_MIN_BARS ? math.max(fvrMedian(trWin), FVR_V_FLOOR_TICKS * tick) : na
+    array<float> cw = array.from(c, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8])
+    if cnt < FVR_IMPULSE_WINDOW
+        for j = cnt + 1 to FVR_IMPULSE_WINDOW
+            array.set(cw, j, na)
+    // Impulse scan with U = V. The phase rules of §3.2 use it from M2 on.
+    [sDir, sN, sOrigin] = fvrImpulseScan(cw, v, k, FVR_IMPULSE_EFF)
+    int scanDir = counted ? sDir : 0
+    int scanN = counted ? sN : 0
+    float scanOrigin = counted ? sOrigin : na
+    // Bar t joins the V window only after V_t has been taken (§1.2).
+    if counted
+        array.push(trWin, tr)
+        if array.size(trWin) > FVR_V_MAX_BARS
+            array.shift(trWin)
+        cnt += 1
+    [counted, cnt, tr, v, scanDir, scanN, scanOrigin]
+
+// ==== ENGINE END ====
+
+// ---- Inputs (concept §9; M1 subset) ----
+float iK        = input.float(3.0, "Impulse size (K)", minval = 2.0, maxval = 6.0, step = 0.25, tooltip = "One-bar impulse threshold in units of V, the median true range of the last 100 bars.")
+color iColor1   = input.color(#2962FF, "Timeframe 1 colour")
+bool  iUseStart = input.bool(false, "Calculation start", inline = "start", tooltip = "Bars before this time are ignored. Use it to get the same ranges on charts with different loaded history.")
+int   iStart    = input.time(timestamp("01 Jan 2025 00:00 +0000"), "", inline = "start")
+bool  iDebug    = input.bool(false, "Debug mode", tooltip = "Shows the impulse scan, V and checks in the Data Window and in Pine Logs.")
+
+// ---- Native engine (concept §7.2) ----
+int startTime = iUseStart ? iStart : 0
+[eCounted, eCnt, eTr, eV, eScanDir, eScanN, eScanOrigin] = fvrEngine(open, high, low, close, time, iK, startTime, syminfo.mintick, na, false)
+
+// ---- Debug output (concept §10.4; M1 subset) ----
+// M1 check: V equals a brute-force nearest-rank median over the TR history of the previous counted bars.
+max_bars_back(eTr, 101)
+float vBrute = na
+if iDebug and eCounted and eCnt - 1 >= FVR_V_MIN_BARS
+    int lookback = math.min(eCnt - 1, FVR_V_MAX_BARS)
+    array<float> hist = array.new<float>()
+    for j = 1 to lookback
+        array.push(hist, eTr[j])
+    vBrute := math.max(fvrMedian(hist), FVR_V_FLOOR_TICKS * syminfo.mintick)
+bool vMismatch = iDebug and not na(vBrute) and math.abs(vBrute - eV) > syminfo.mintick / 10
+
+plot(iDebug ? eV : na, "V", display = display.data_window)
+plot(iDebug ? vBrute : na, "V (brute force)", display = display.data_window)
+plot(iDebug ? eTr : na, "TR", display = display.data_window)
+plot(iDebug ? eCnt : na, "Counted bars", display = display.data_window)
+plot(iDebug ? eScanDir : na, "Scan direction", display = display.data_window)
+plot(iDebug ? eScanN : na, "Scan window N*", display = display.data_window)
+plot(iDebug ? eScanOrigin : na, "Scan origin O", display = display.data_window)
+plotshape(iDebug and eScanDir == 1, "Impulse scan up", shape.triangleup, location.belowbar, iColor1, size = size.tiny)
+plotshape(iDebug and eScanDir == -1, "Impulse scan down", shape.triangledown, location.abovebar, iColor1, size = size.tiny)
+
+if iDebug and barstate.isconfirmed
+    if eScanDir != 0
+        log.info("FVR scan {0} | N* {1} | O {2} | V {3}", eScanDir > 0 ? "up" : "down", eScanN, str.tostring(eScanOrigin, format.mintick), str.tostring(eV, format.mintick))
+    if vMismatch
+        log.error("FVR V mismatch | engine {0} | brute force {1}", str.tostring(eV, format.mintick), str.tostring(vBrute, format.mintick))
+
+// Debug table (concept §10.4): the last 40 events and the check counters, readable from outside TradingView.
+var array<string> dbgEvents = array.new<string>()
+var int dbgVChecks = 0
+var int dbgVMismatches = 0
+if iDebug and barstate.isconfirmed
+    if not na(vBrute)
+        dbgVChecks += 1
+        if vMismatch
+            dbgVMismatches += 1
+    if eScanDir != 0
+        array.push(dbgEvents, str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") + " | scan " + (eScanDir > 0 ? "up" : "down") + " | N* " + str.tostring(eScanN) + " | O " + str.tostring(eScanOrigin, format.mintick) + " | V " + str.tostring(eV, format.mintick))
+        if array.size(dbgEvents) > 40
+            array.shift(dbgEvents)
+var table dbgTable = table.new(position.bottom_right, 1, 42, border_width = 1)
+if iDebug and barstate.islast
+    table.cell(dbgTable, 0, 0, "FVR debug | V checks: " + str.tostring(dbgVMismatches) + " of " + str.tostring(dbgVChecks) + " mismatched", text_size = size.tiny, text_halign = text.align_left)
+    int nEv = array.size(dbgEvents)
+    if nEv > 0
+        for i = 0 to nEv - 1
+            table.cell(dbgTable, 0, i + 1, array.get(dbgEvents, i), text_size = size.tiny, text_halign = text.align_left)

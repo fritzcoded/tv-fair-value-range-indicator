@@ -1,0 +1,62 @@
+//@version=6
+// Probe P2 (concept §12.3): does var state computed inside request.security() match the same state on a native chart?
+// Use: add to a 15m chart and read the requested rows of the result table (bottom left). Then switch the chart to
+// 60 and to D and read the native rows for the same bar times.
+// Pass: n and s are identical for every bar time after "Count from".
+indicator("FVR probe P2: requested state", overlay = false)
+
+int iFrom = input.time(timestamp("01 Dec 2026 00:00 +0000"), "Count from")
+
+// A var counter and a var array (sum of the last 5 closes), both counted from a fixed time.
+state(int fromTime) =>
+    var int n = 0
+    var array<float> closes = array.new<float>()
+    if time >= fromTime
+        n += 1
+        array.push(closes, close)
+        if array.size(closes) > 5
+            array.shift(closes)
+    float s = array.size(closes) > 0 ? array.sum(closes) : na
+    [n, s]
+
+// Non-repainting snapshot: the state after the last completed slot bar, with that bar's open time.
+snap(int fromTime) =>
+    [n, s] = state(fromTime)
+    [time[1], n[1], s[1]]
+
+[nNative, sNative] = state(iFrom)
+[t60, n60, s60] = request.security(syminfo.tickerid, "60", snap(iFrom), lookahead = barmerge.lookahead_on)
+[tD, nD, sD] = request.security(syminfo.tickerid, "D", snap(iFrom), lookahead = barmerge.lookahead_on)
+
+// The last 4 values of each series, keyed by bar open time. Compare the requested rows on a 15m chart with the
+// native rows on a 60 and a D chart.
+var array<string> rowsNative = array.new<string>()
+var array<string> rows60 = array.new<string>()
+var array<string> rowsD = array.new<string>()
+keep(array<string> a, string row) =>
+    array.push(a, row)
+    if array.size(a) > 4
+        array.shift(a)
+row(int t, int n, float s) => str.format_time(t, "yyyy-MM-dd HH:mm", "UTC") + " n " + str.tostring(n) + " s " + str.tostring(s, "#.#####")
+if barstate.isconfirmed
+    keep(rowsNative, row(time, nNative, sNative))
+if t60 != t60[1]
+    keep(rows60, row(t60, n60, s60))
+if tD != tD[1]
+    keep(rowsD, row(tD, nD, sD))
+
+plot(nNative, "native n")
+plot(n60, "60 n")
+plot(nD, "D n")
+
+var table tb = table.new(position.bottom_left, 1, 15, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    table.cell(tb, 0, 0, "P2 native (" + timeframe.period + ")", text_color = color.yellow, text_halign = text.align_left)
+    for [i, r] in rowsNative
+        table.cell(tb, 0, 1 + i, r, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 5, "P2 requested 60", text_color = color.yellow, text_halign = text.align_left)
+    for [i, r] in rows60
+        table.cell(tb, 0, 6 + i, r, text_color = color.white, text_halign = text.align_left)
+    table.cell(tb, 0, 10, "P2 requested D", text_color = color.yellow, text_halign = text.align_left)
+    for [i, r] in rowsD
+        table.cell(tb, 0, 11 + i, r, text_color = color.white, text_halign = text.align_left)

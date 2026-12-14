@@ -1,0 +1,14 @@
+//@version=6
+// Probe P6 (concept §12.3): are joined multi-line alert() messages delivered once, at both frequencies?
+// Use: add to a 1-minute chart and create one alert with the condition "Any alert() function call".
+// Let it run for 30 minutes and compare the alert log with the bar times.
+// Pass: one "once per bar" and one "once per bar close" message per bar, each with all three lines; record the latency.
+indicator("FVR probe P6: live alerts", overlay = true)
+
+string stamp = str.format_time(time, "yyyy-MM-dd HH:mm", syminfo.timezone)
+// Sent on the first execution of each bar.
+alert("P6 once per bar | " + stamp + "\nline 2: close " + str.tostring(close, format.mintick) + "\nline 3: end", alert.freq_once_per_bar)
+// Sent when the bar closes.
+if barstate.isconfirmed
+    alert("P6 once per bar close | " + stamp + "\nline 2: close " + str.tostring(close, format.mintick) + "\nline 3: end", alert.freq_once_per_bar_close)
+plot(close, "close", display = display.data_window)

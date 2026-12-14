@@ -1,0 +1,209 @@
+//@version=6
+// FVR harness (concept §12.2): feeds embedded cases into a verbatim copy of the engine and checks the expected output.
+// The ENGINE section must equal the one in src/fair_value_range.pine. The chart is only a clock:
+// case bar j is fed on chart bar "Feed start" + j - 1.
+// Use: add to any chart with at least "Feed start" + 70 bars, select a case, then read the result table and Pine Logs.
+indicator("FVR harness", shorttitle = "FVR-H", overlay = false, max_labels_count = 500)
+
+// ==== ENGINE BEGIN ====
+// Everything between the ENGINE markers is copied verbatim into tests/harness/fvr_harness.pine.
+
+// ---- Engine constants (concept §9) ----
+int   FVR_V_MIN_BARS     = 20      // V is defined once 20 counted bars have closed (§1.2)
+int   FVR_V_MAX_BARS     = 100     // V uses at most the last 100 counted bars (§1.2)
+float FVR_V_FLOOR_TICKS  = 4.0     // V is at least 4 ticks (§1.2)
+int   FVR_IMPULSE_WINDOW = 8       // longest impulse window in bars (§2.1)
+float FVR_IMPULSE_EFF    = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
+
+// ---- Engine helpers (concept §11.4) ----
+
+// Nearest-rank median: the ceil(m/2)-th smallest of the m values. Returns na for an empty array.
+fvrMedian(array<float> values) =>
+    float result = na
+    int m = array.size(values)
+    if m > 0
+        array<float> sorted = array.copy(values)
+        array.sort(sorted, order.ascending)
+        result := array.get(sorted, math.ceil(m / 2.0) - 1)
+    result
+
+// Impulse scan (§2.1). cw holds the closes c_t, c_{t-1}, ..., c_{t-8}; an na entry ends the scan.
+// The scan takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
+// Returns [direction (+1, -1 or 0), window length N*, origin close O].
+fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
+    int dir = 0
+    int nStar = 0
+    float origin = na
+    int last = math.min(FVR_IMPULSE_WINDOW, array.size(cw) - 1)
+    float c = array.size(cw) > 0 ? array.get(cw, 0) : na
+    if last >= 1 and not na(c) and not na(u) and u > 0
+        float best = 0.0
+        float path = 0.0
+        float mx = na
+        float mn = na
+        for nn = 1 to last
+            float cn = array.get(cw, nn)
+            if na(cn)
+                break
+            path += math.abs(array.get(cw, nn - 1) - cn)
+            mx := nn == 1 ? cn : math.max(mx, cn)
+            mn := nn == 1 ? cn : math.min(mn, cn)
+            float delta = c - cn
+            float kn = math.max(k, 2.0 * k / 3.0 * math.sqrt(nn))
+            float er = path > 0 ? math.abs(delta) / path : 0.0
+            bool lead = delta > 0 ? c >= mx : delta < 0 ? c <= mn : false
+            if math.abs(delta) >= kn * u and er >= eff and lead and math.abs(delta) > best
+                best := math.abs(delta)
+                dir := delta > 0 ? 1 : -1
+                nStar := nn
+                origin := cn
+    [dir, nStar, origin]
+
+// ---- Engine (concept §11.5) ----
+// M1 scope: true range, volatility unit V, closes window cw and the impulse scan with U = V.
+// Call it unconditionally on every bar of its slot. It reads no barstate flags.
+//   o, h, l, c  the slot bar's prices          tOpen      the slot bar's open time
+//   k           impulse size K                 startTime  Calculation start; earlier bars are not counted
+//   tick        the symbol's tick size         vFixed     fixed V for the harness, na otherwise
+//   reset       harness only: reinitialise all state on this bar
+// Returns [counted, cnt (counted bars including this one), tr, v, scanDir, scanN, scanOrigin].
+fvrEngine(float o, float h, float l, float c, int tOpen, float k, int startTime, float tick, float vFixed, bool reset) =>
+    var int cnt = 0
+    var array<float> trWin = array.new<float>()
+    if reset
+        cnt := 0
+        array.clear(trWin)
+    // Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9).
+    bool counted = not na(c) and tOpen >= startTime
+    float c1 = c[1]
+    float tr = not counted ? na : (cnt == 0 or na(c1)) ? h - l : math.max(h, c1) - math.min(l, c1)
+    float v = not na(vFixed) ? vFixed : array.size(trWin) >= FVR_V_MIN_BARS ? math.max(fvrMedian(trWin), FVR_V_FLOOR_TICKS * tick) : na
+    array<float> cw = array.from(c, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8])
+    if cnt < FVR_IMPULSE_WINDOW
+        for j = cnt + 1 to FVR_IMPULSE_WINDOW
+            array.set(cw, j, na)
+    // Impulse scan with U = V. The phase rules of §3.2 use it from M2 on.
+    [sDir, sN, sOrigin] = fvrImpulseScan(cw, v, k, FVR_IMPULSE_EFF)
+    int scanDir = counted ? sDir : 0
+    int scanN = counted ? sN : 0
+    float scanOrigin = counted ? sOrigin : na
+    // Bar t joins the V window only after V_t has been taken (§1.2).
+    if counted
+        array.push(trWin, tr)
+        if array.size(trWin) > FVR_V_MAX_BARS
+            array.shift(trWin)
+        cnt += 1
+    [counted, cnt, tr, v, scanDir, scanN, scanOrigin]
+
+// ==== ENGINE END ====
+
+// ---- Harness inputs ----
+string iCase     = input.string("R", "Case", options = ["R"], tooltip = "R: digitised GBPUSD 15m reference, 2026-12-11 (concept §12.6).")
+int    iFeedFrom = input.int(50, "Feed start (chart bar index)", minval = 9)
+float  iVFixed   = input.float(67.0, "Fixed V (px)", tooltip = "Concept §12.6 fixes V at 67 px, because no bars before #1 are visible.")
+float  iK        = input.float(3.0, "Impulse size (K)")
+float  iTick     = input.float(0.1, "Tick size (px)")
+
+// ---- Case R: digitised GBPUSD 15m reference bars (concept §12.6, pixels upward) ----
+var array<float> R_O = array.from(210.0, 242, 229, 270, 266, 240, 412, 502, 713, 714, 729, 899, 896, 1040, 952, 1009, 873, 972, 991, 956, 978, 903, 819, 899, 927, 884, 925, 879, 873, 1000, 841, 845, 744, 734, 674, 670, 586, 394, 481, 530, 536, 463, 398, 331, 369, 349, 303, 154, 232, 150, 206, 177, 222, 276, 274, 296, 324, 319, 308, 339, 333, 283, 331, 371, 339)
+var array<float> R_H = array.from(278.0, 259, 294, 286, 313, 435, 503, 749, 809, 766, 978, 995, 1059, 1069, 1040, 1036, 994, 1107, 1023, 1057, 991, 925, 932, 929, 959, 956, 974, 914, 1010, 1000, 859, 857, 801, 737, 763, 715, 587, 504, 533, 600, 563, 487, 459, 440, 376, 363, 305, 233, 244, 219, 221, 226, 282, 330, 308, 335, 335, 319, 354, 357, 346, 339, 397, 386, 395)
+var array<float> R_L = array.from(209.0, 186, 182, 242, 264, 226, 381, 502, 669, 628, 684, 874, 873, 943, 952, 771, 854, 956, 882, 956, 860, 809, 817, 877, 875, 850, 879, 828, 873, 842, 794, 729, 719, 663, 637, 584, 394, 359, 380, 519, 434, 388, 328, 327, 299, 293, 134, 134, 147, 149, 152, 177, 186, 269, 231, 275, 280, 286, 304, 328, 278, 279, 331, 328, 228)
+var array<float> R_C = array.from(245.0, 218, 268, 264, 286, 413, 499, 711, 715, 729, 899, 898, 1042, 953, 1009, 873, 976, 993, 956, 979, 896, 819, 899, 927, 884, 923, 879, 873, 1000, 842, 841, 743, 728, 676, 670, 586, 394, 480, 527, 536, 463, 398, 333, 371, 354, 300, 155, 232, 152, 206, 178, 222, 279, 275, 297, 326, 319, 309, 339, 334, 286, 335, 369, 348, 361)
+// Expected scan direction with U = V on every case bar (M1 exit criterion, concept §13):
+// up at #7 to #11 and #13, down at #32 to #37 and #47, nowhere else.
+var array<int> R_SCAN = array.from(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+// ---- Feed ----
+int  j      = bar_index - iFeedFrom + 1
+int  nCase  = array.size(R_C)
+bool inCase = j >= 1 and j <= nCase
+float fo = inCase ? array.get(R_O, j - 1) : na
+float fh = inCase ? array.get(R_H, j - 1) : na
+float fl = inCase ? array.get(R_L, j - 1) : na
+float fc = inCase ? array.get(R_C, j - 1) : na
+
+// ---- Engines under test ----
+// A: fixed V, as in the walk-through. B: free V, for the expanding-median check.
+[aCounted, aCnt, aTr, aV, aDir, aN, aOrigin] = fvrEngine(fo, fh, fl, fc, time, iK, 0, iTick, iVFixed, false)
+[bCounted, bCnt, bTr, bV, bDir, bN, bOrigin] = fvrEngine(fo, fh, fl, fc, time, iK, 0, iTick, na, false)
+
+// ---- Check 2 input: the scan called only on every third case bar ----
+// Bars before the case carry na prices, so the window needs no extra masking here.
+array<float> cw = array.from(fc, fc[1], fc[2], fc[3], fc[4], fc[5], fc[6], fc[7], fc[8])
+int   cDir    = 0
+int   cN      = 0
+float cOrigin = na
+if inCase and j % 3 == 0
+    [d3, n3, o3] = fvrImpulseScan(cw, iVFixed, iK, FVR_IMPULSE_EFF)
+    cDir    := d3
+    cN      := n3
+    cOrigin := o3
+
+// ---- Check 3 input: brute-force nearest-rank median over engine B's TR history ----
+max_bars_back(bTr, 101)
+float vBrute = na
+if inCase and bCounted and bCnt - 1 >= FVR_V_MIN_BARS
+    int lookback = math.min(bCnt - 1, FVR_V_MAX_BARS)
+    array<float> hist = array.new<float>()
+    for i = 1 to lookback
+        array.push(hist, bTr[i])
+    vBrute := math.max(fvrMedian(hist), FVR_V_FLOOR_TICKS * iTick)
+
+// ---- Checks ----
+var int nScan    = 0
+var int failScan = 0
+var int nCond    = 0
+var int failCond = 0
+var int nV       = 0
+var int failV    = 0
+if inCase and barstate.isconfirmed
+    // Check 1: the scan fires exactly where expected.
+    nScan += 1
+    int expDir = array.get(R_SCAN, j - 1)
+    if aDir != expDir
+        failScan += 1
+        log.error("R #{0}: scan {1}, expected {2}", j, aDir, expDir)
+    if aDir != 0
+        log.info("R #{0}: scan {1} | N* {2} | O {3}", j, aDir > 0 ? "up" : "down", aN, aOrigin)
+    // Check 2: conditional calls give the same result as the unconditional scan.
+    if j % 3 == 0
+        nCond += 1
+        bool sameOrigin = (na(cOrigin) and na(aOrigin)) or (not na(cOrigin) and not na(aOrigin) and cOrigin == aOrigin)
+        if cDir != aDir or cN != aN or not sameOrigin
+            failCond += 1
+            log.error("R #{0}: conditional scan {1}/{2}/{3}, unconditional {4}/{5}/{6}", j, cDir, cN, cOrigin, aDir, aN, aOrigin)
+    // Check 3: V is na during warm-up and equals the brute-force median afterwards.
+    nV += 1
+    bool warm = bCnt - 1 < FVR_V_MIN_BARS
+    bool vOk  = warm ? na(bV) : not na(vBrute) and not na(bV) and math.abs(bV - vBrute) < 1e-9
+    if not vOk
+        failV += 1
+        log.error("R #{0}: V {1}, brute force {2}, warm-up {3}", j, bV, vBrute, warm ? "yes" : "no")
+    if j == nCase
+        bool pass = failScan == 0 and failCond == 0 and failV == 0
+        log.info("R summary | scan {0} of {1} failed | conditional {2} of {3} failed | V {4} of {5} failed | {6}", failScan, nScan, failCond, nCond, failV, nV, pass ? "PASS" : "FAIL")
+
+// ---- Output ----
+plotcandle(fo, fh, fl, fc, "Case bars", color = fc >= fo ? color.teal : color.red, wickcolor = color.gray, bordercolor = na)
+plotshape(aDir == 1 ? fl - 15 : na, "Scan up", shape.triangleup, location.absolute, color.teal, size = size.tiny)
+plotshape(aDir == -1 ? fh + 15 : na, "Scan down", shape.triangledown, location.absolute, color.red, size = size.tiny)
+plot(inCase ? j : na, "Case bar", display = display.data_window)
+plot(aDir, "Scan direction", display = display.data_window)
+plot(aN, "Scan window N*", display = display.data_window)
+plot(aOrigin, "Scan origin O", display = display.data_window)
+plot(bV, "Free V", display = display.data_window)
+plot(vBrute, "Free V (brute force)", display = display.data_window)
+if inCase and barstate.isconfirmed and (j == 1 or j % 5 == 0)
+    label.new(bar_index, fh + 40, "#" + str.tostring(j), style = label.style_none, textcolor = color.gray, size = size.tiny)
+
+var table results = table.new(position.top_right, 2, 4, border_width = 1)
+if barstate.islast
+    bool done = nScan == nCase
+    table.cell(results, 0, 0, "Case " + iCase, text_color = color.white, bgcolor = color.gray)
+    table.cell(results, 1, 0, done ? (failScan + failCond + failV == 0 ? "PASS" : "FAIL") : "incomplete: " + str.tostring(nScan) + " of " + str.tostring(nCase) + " bars", text_color = color.white, bgcolor = done and failScan + failCond + failV == 0 ? color.green : color.red)
+    table.cell(results, 0, 1, "Scan on every bar")
+    table.cell(results, 1, 1, str.tostring(failScan) + " of " + str.tostring(nScan) + " failed")
+    table.cell(results, 0, 2, "Conditional calls")
+    table.cell(results, 1, 2, str.tostring(failCond) + " of " + str.tostring(nCond) + " failed")
+    table.cell(results, 0, 3, "V vs brute force")
+    table.cell(results, 1, 3, str.tostring(failV) + " of " + str.tostring(nV) + " failed")

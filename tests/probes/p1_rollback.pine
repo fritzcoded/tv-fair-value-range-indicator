@@ -1,0 +1,71 @@
+//@version=6
+// Probe P1 (concept §12.3): are var scalars, var arrays and drawings rolled back on unconfirmed ticks,
+// and which barstate values do Bar Replay updates have?
+// Use: add to a chart. Watch a few live bars. Then run Bar Replay, once with bar-sized steps and once with an
+// update interval smaller than the chart timeframe. Read the result table (bottom left).
+// Pass: the largest var, array and box drift is 0, live and in replay.
+indicator("FVR probe P1: rollback", overlay = true, max_boxes_count = 500)
+
+var int varCount = 0
+var array<int> varArr = array.from(0)
+var int boxCount = 0
+
+// Without rollback, every unconfirmed execution would add to these. Boxes are drawn on the last 50 bars only,
+// so the box limit never deletes any.
+varCount += 1
+array.set(varArr, 0, array.get(varArr, 0) + 1)
+if bar_index >= last_bar_index - 50
+    box.new(bar_index, high, bar_index, low, border_color = color.new(color.gray, 85), bgcolor = na)
+    boxCount += 1
+
+int expected = bar_index + 1
+int varDrift = varCount - expected
+int arrayDrift = array.get(varArr, 0) - expected
+int boxDrift = array.size(box.all) - boxCount
+
+// varip is never rolled back, so these keep what every execution saw.
+varip int lastBar = -1
+varip int execThisBar = 0
+varip int maxExec = 0
+varip int maxVarDrift = 0
+varip int maxArrayDrift = 0
+varip int maxBoxDrift = 0
+var int maxHistBoxDrift = 0
+varip int rtConfirmed = 0
+varip int rtUnconfirmed = 0
+varip int nonRtNonHistory = 0
+varip int newBars = 0
+if bar_index != lastBar
+    lastBar := bar_index
+    execThisBar := 0
+execThisBar += 1
+if barstate.ishistory
+    maxHistBoxDrift := math.max(maxHistBoxDrift, math.abs(boxDrift))
+if not barstate.ishistory
+    maxExec := math.max(maxExec, execThisBar)
+    maxVarDrift := math.max(maxVarDrift, math.abs(varDrift))
+    maxArrayDrift := math.max(maxArrayDrift, math.abs(arrayDrift))
+    maxBoxDrift := math.max(maxBoxDrift, math.abs(boxDrift))
+    if barstate.isrealtime
+        if barstate.isconfirmed
+            rtConfirmed += 1
+        else
+            rtUnconfirmed += 1
+    else
+        nonRtNonHistory += 1
+    if barstate.isnew
+        newBars += 1
+
+plot(varDrift, "var drift", display = display.data_window)
+plot(arrayDrift, "array drift", display = display.data_window)
+plot(boxDrift, "box drift", display = display.data_window)
+plot(execThisBar, "executions this bar", display = display.data_window)
+
+var table t = table.new(position.bottom_left, 1, 5, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    bool pass = maxVarDrift == 0 and maxArrayDrift == 0 and maxBoxDrift == 0
+    table.cell(t, 0, 0, "P1 | " + (pass ? "PASS" : "FAIL") + " | max drift var " + str.tostring(maxVarDrift) + " array " + str.tostring(maxArrayDrift) + " box " + str.tostring(maxBoxDrift), text_color = color.white, text_halign = text.align_left)
+    table.cell(t, 0, 1, "realtime executions: confirmed " + str.tostring(rtConfirmed) + " | unconfirmed " + str.tostring(rtUnconfirmed), text_color = color.white, text_halign = text.align_left)
+    table.cell(t, 0, 2, "non-history, non-realtime executions " + str.tostring(nonRtNonHistory) + " | new bars " + str.tostring(newBars), text_color = color.white, text_halign = text.align_left)
+    table.cell(t, 0, 3, "max executions per bar " + str.tostring(maxExec) + " | history box drift " + str.tostring(maxHistBoxDrift) + " | boxes " + str.tostring(array.size(box.all)), text_color = color.white, text_halign = text.align_left)
+    table.cell(t, 0, 4, "now: realtime " + (barstate.isrealtime ? "1" : "0") + " confirmed " + (barstate.isconfirmed ? "1" : "0") + " new " + (barstate.isnew ? "1" : "0") + " | drift var " + str.tostring(varDrift) + " array " + str.tostring(arrayDrift) + " box " + str.tostring(boxDrift), text_color = color.white, text_halign = text.align_left)
