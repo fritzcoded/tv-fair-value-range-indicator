@@ -288,7 +288,7 @@ rec includes every bar since s: candidate, joined, excursion, no-join, failed-br
 
 ### 4.3 Pending, failed and confirmed
 
-On each later bar while PENDING, k = k + 1. If the close is back inside (sigma = -1 and c_t >= B, or sigma = +1 and c_t <= T, using the frozen edges), the result is **FAILED**: the same range returns to FORMING with its frozen values, the next-cycle state is discarded, the excursion window is cleared, and bar t is evaluated with the FORMING rules. Otherwise, at k = 3, the result is **CONFIRMED**: the range becomes BROKEN and enters the ledger. No new range forms while a breakout is pending.
+On each later bar while PENDING, k = k + 1. If the close is back inside (sigma = -1 and c_t >= B, or sigma = +1 and c_t <= T, using the frozen edges), the result is **FAILED**: the same range returns to FORMING with its frozen values, the next-cycle state is discarded, the excursion window is cleared, and bar t is evaluated with the FORMING rules. boDir and the breakout kind keep the failed breakout, so the FAILED alert can name its direction, until the next breakout replaces them. Otherwise, at k = 3, the result is **CONFIRMED**: the range becomes BROKEN and enters the ledger. No new range forms while a breakout is pending.
 
 ### 4.4 Quiet endings
 
@@ -416,7 +416,7 @@ Each slot has on/off, a timeframe ("Chart" means the chart's) and a colour. Slot
 
 ### 7.3 Per-bar fields and state array
 
-The engine returns 24 values, plus a debug vector (field 25: counted, cnt, TR, V, the scan with U = V, V_r, zLo, zHi, ER_cand, cross, retracement, candidate n, start and Core). The debug output and the harness read it; request sites drop it. Requested slots receive fields 1 to 23 shifted by one slot bar.
+The engine returns 24 values, plus a debug vector (field 25: counted, cnt, TR, V, the scan with U = V, V_r, zLo, zHi, ER_cand, cross, retracement, candidate n, start, Core and rec). The debug output and the harness read it; request sites drop it. Requested slots receive fields 1 to 23 shifted by one slot bar.
 
 | # | Field | # | Field | # | Field |
 |---|---|---|---|---|---|
