@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes) and M1 (units and impulses) are done. Current milestone: **M2, forming**.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses) and M2 (forming) are done. Current milestone: **M3, endings**.
 
 ## Ground rules
 
@@ -33,6 +33,7 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - The replay API exists only after `TradingViewApi.replayApi()` has resolved once.
   - Starting a replay can open a "resume last replay" dialog. Close it.
   - The study's `calculationTime()` gives the run time in ms, used for P7.
+  - Don't change this indicator's inputs through the bridge (`indicator set`). It leaves the study in a "Can't parse pine" runtime error. For test runs, load a temporary copy with changed defaults instead.
 
 ## Architecture
 
