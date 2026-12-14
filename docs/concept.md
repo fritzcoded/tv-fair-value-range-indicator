@@ -233,7 +233,7 @@ Closes outside the zone never join. They count as excursions only if they are al
 - Excursion, no-join, stale and breakout bars never change the edges, n or the TR sample.
 - The forming box runs from the open of s to the close of the last joined bar. The candidate box runs from the open of s to the close of the candidate's last bar. The live bar is never drawn into either.
 
-The shift code is set on every bar that joins:
+The shift code is set on every bar that joins a FORMING range, including the forming bar itself (code 0 there). Candidate bars carry no shift code.
 
 | Bit | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
@@ -416,7 +416,7 @@ Each slot has on/off, a timeframe ("Chart" means the chart's) and a colour. Slot
 
 ### 7.3 Per-bar fields and state array
 
-The engine returns 24 values. Requested slots receive fields 1 to 23 shifted by one slot bar.
+The engine returns 24 values, plus a debug vector (field 25: counted, cnt, TR, V, the scan with U = V, V_r, zLo, zHi, ER_cand, cross, retracement, candidate n, start and Core). The debug output and the harness read it; request sites drop it. Requested slots receive fields 1 to 23 shifted by one slot bar.
 
 | # | Field | # | Field | # | Field |
 |---|---|---|---|---|---|
@@ -856,7 +856,7 @@ Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `g
 | S13 Old range | #1-#37, 4 bars c_j = 394 + 2.2 V j, 10 bars zz(930, j, 0.3) | CANCEL, IMPULSE #40; REENTRY r1 #41; ACCEPTED #42; FORMING #47, s = #42, Core 909.9 to 950.1; LINK to r1, ov 100%, band 909.9 to 950.1 |
 | S14 Impulsive exit | #1-#19, 26 bars zz(930, j, 0.3), 12 bars c_j = 950.1 + 0.72 V j | EXCURSION #47 to #52; DEFER #52; BREAKOUT_UP by impulse #53 (n = 33, Core 909.9 to 950.1); CONFIRMED #56. Without deferral: LEFT #52 and a silent IMPULSE #53 |
 | S15 Strong bar, no impulse | #1-#19, 30 bars zz(930, j, 0.3), 1 bar c = 1097.5, 12 bars zz(1097.5, j, 0.3) | BREAKOUT_UP (strong bar) #50, n = 36; CONFIRMED #53; CANCEL #58 (exit window); no new range |
-| S16 Persistent swing | #1-#13, 150 bars c_j = 950 + 2 V sin(2 pi j / 16) | FORMING #29, s = #18; still FORMING at #163, n = 146, Core 816 to 1084, all of the last 60 closes inside. With the plain 25% rule: Core 826.2 to 855.2, LEFT #66 |
+| S16 Persistent swing | #1-#13, 150 bars c_j = 950 + 2 V sin(2 pi j / 16) | FORMING #29, s = #18; still FORMING at #163, n = 146 (every bar from #18 joins), Core 826.2 to 1084. At #163 the threshold is 19 (peak 38); the top bodies cover 19 bars, the bottom bodies only 18, so the Core ends one body short of 816 (corrected in M2). With the plain 25% rule: Core 826.2 to 855.2, LEFT #66 |
 | S17 Gap bar | #1-#29, bar (1150, 1170, 1140, 1160), gen(990, 960, 930) | EXCURSION #30 only (gap 150 px, body 10 px); the range continues |
 | S18 Full inside box | Full mode, #1-#29, gen(1095, 1092, 1098, 1094, 1096, 1093) | six NOJOIN bars; no LEFT; n stays 16 |
 | S19 Six-bar bounce | #1-#42, bar (398, 445, 392, 430), then #43-#65 (renumbered +1) | no range from the bounce (1 crossing); alerts #19, #30, #54. Without rotation: false FORMING #43 and BREAKOUT_DOWN #48 |

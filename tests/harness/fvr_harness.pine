@@ -1,21 +1,80 @@
 //@version=6
-// FVR harness (concept §12.2): feeds embedded cases into a verbatim copy of the engine and checks the expected output.
-// The ENGINE section must equal the one in src/fair_value_range.pine. The chart is only a clock:
-// case bar j is fed on chart bar "Feed start" + j - 1.
-// Use: add to any chart with at least "Feed start" + 70 bars, select a case, then read the result table and Pine Logs.
+// FVR test harness (concept §12.2).
+// It feeds embedded cases onto chart bars: case bar j is fed on chart bar "Feed start" + j - 1. Before and after a case
+// its prices are na, so those bars are not counted. Any chart with at least "Feed start" + 170 bars works.
+// The engine section below is a verbatim copy of src/fair_value_range.pine. Never edit it here.
+// Results: the table at the top right, plus Pine Logs for every failed check.
 indicator("FVR harness", shorttitle = "FVR-H", overlay = false, max_labels_count = 500)
 
 // ==== ENGINE BEGIN ====
 // Everything between the ENGINE markers is copied verbatim into tests/harness/fvr_harness.pine.
 
 // ---- Engine constants (concept §9) ----
-int   FVR_V_MIN_BARS     = 20      // V is defined once 20 counted bars have closed (§1.2)
-int   FVR_V_MAX_BARS     = 100     // V uses at most the last 100 counted bars (§1.2)
-float FVR_V_FLOOR_TICKS  = 4.0     // V is at least 4 ticks (§1.2)
-int   FVR_IMPULSE_WINDOW = 8       // longest impulse window in bars (§2.1)
-float FVR_IMPULSE_EFF    = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
+int   FVR_V_MIN_BARS      = 20      // V is defined once 20 counted bars have closed (§1.2)
+int   FVR_V_MAX_BARS      = 100     // V uses at most the last 100 counted bars (§1.2)
+float FVR_V_FLOOR_TICKS   = 4.0     // V is at least 4 ticks (§1.2)
+float FVR_VR_FLOOR        = 0.6     // V_r floor factor on the range's median TR (§1.2)
+float FVR_TAU             = 0.25    // buffer in units of V or V_r (§1.2)
+int   FVR_IMPULSE_WINDOW  = 8       // longest impulse window in bars (§2.1)
+float FVR_IMPULSE_EFF     = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
+float FVR_CANCEL          = 0.5     // retracement share that cancels an impulse or candidate (§3.2)
+float FVR_FORM_EFF        = 0.5     // highest candidate efficiency that can form (§3.2)
+int   FVR_MIN_CROSS       = 2       // midline crossings needed to form (§3.2)
+float FVR_MIN_CORE_TICKS  = 2.0     // a Core must be at least 2 ticks tall to form (§3.2)
+int   FVR_CAND_TIMEOUT    = 4       // a candidate times out after 4M bars (§3.2)
+float FVR_COV_SHARE       = 0.25    // coverage share of the Core threshold (§3.3)
+float FVR_PEAK_FACTOR     = 0.5     // peak factor of the Core threshold (§3.3)
+float FVR_DENSITY_DIV     = 8.0     // density floor: peak coverage of at least n/8 from n >= 2M (§3.3)
+float FVR_ZONE_CORE       = 1.25    // acceptance zone: at most 1.25 V_r beyond the Core (§3.4)
+
+// ---- Codes (concept §11.3) ----
+int FVR_PH_WARMUP    = 0
+int FVR_PH_IDLE      = 1
+int FVR_PH_IMPULSE   = 2
+int FVR_PH_CANDIDATE = 3
+int FVR_PH_FORMING   = 4
+int FVR_PH_EXIT      = 5
+int FVR_ST_NONE      = 0
+int FVR_ST_FORMING   = 1
+int FVR_EV_IMPULSE   = 1
+int FVR_EV_CANDIDATE = 2
+int FVR_EV_RESTART   = 4
+int FVR_EV_CANCEL    = 8
+int FVR_EV_FORMING   = 16
+int FVR_EV_EXCURSION = 1024
+int FVR_EV_DISSOLVED = 4096
+int FVR_EV_NOJOIN    = 16384
+int FVR_SHIFT_MIG_UP   = 16
+int FVR_SHIFT_MIG_DOWN = 32
+int FVR_SHIFT_OTHER    = 64
+
+// State array layout (§7.3): a 12-float header, 23 floats per range record, then the debug tail.
+int FVR_HEADER_SIZE = 12
+int FVR_RECORD_SIZE = 23
+// Debug vector (field 25) positions.
+int FVR_DBG_COUNTED   = 0
+int FVR_DBG_CNT       = 1
+int FVR_DBG_TR        = 2
+int FVR_DBG_V         = 3
+int FVR_DBG_SCAN_DIR  = 4
+int FVR_DBG_SCAN_N    = 5
+int FVR_DBG_SCAN_ORG  = 6
+int FVR_DBG_VR        = 7
+int FVR_DBG_ZLO       = 8
+int FVR_DBG_ZHI       = 9
+int FVR_DBG_ER_CAND   = 10
+int FVR_DBG_CROSS     = 11
+int FVR_DBG_RETR      = 12
+int FVR_DBG_K_N       = 13
+int FVR_DBG_K_START   = 14
+int FVR_DBG_K_CBOT    = 15
+int FVR_DBG_K_CTOP    = 16
 
 // ---- Engine helpers (concept §11.4) ----
+
+// Event flags are summed; this tests one flag.
+fvrHasFlag(int x, int f) =>
+    math.floor(x / f) % 2 == 1
 
 // Nearest-rank median: the ceil(m/2)-th smallest of the m values. Returns na for an empty array.
 fvrMedian(array<float> values) =>
@@ -26,6 +85,108 @@ fvrMedian(array<float> values) =>
         array.sort(sorted, order.ascending)
         result := array.get(sorted, math.ceil(m / 2.0) - 1)
     result
+
+// Nearest-rank median of an array that is already sorted ascending.
+fvrMedianSorted(array<float> a) =>
+    int m = array.size(a)
+    m > 0 ? array.get(a, math.ceil(m / 2.0) - 1) : na
+
+// First index with a[i] >= x, binary search on an ascending array.
+fvrLowerBound(array<float> a, float x) =>
+    int lo = 0
+    int hi = array.size(a)
+    while lo < hi
+        int mid = math.floor((lo + hi) / 2)
+        if array.get(a, mid) < x
+            lo := mid + 1
+        else
+            hi := mid
+    lo
+
+// First index with a[i] > x, binary search on an ascending array.
+fvrUpperBound(array<float> a, float x) =>
+    int lo = 0
+    int hi = array.size(a)
+    while lo < hi
+        int mid = math.floor((lo + hi) / 2)
+        if array.get(a, mid) <= x
+            lo := mid + 1
+        else
+            hi := mid
+    lo
+
+fvrSortedInsert(array<float> a, float x) =>
+    array.insert(a, fvrUpperBound(a, x), x)
+
+// Appends a value and keeps only the last maxSize values.
+fvrPushWindow(array<int> a, int x, int maxSize) =>
+    array.push(a, x)
+    while array.size(a) > maxSize
+        array.shift(a)
+
+// V_r (§1.2): at least V, and at least 0.6 times the median TR of the bars joined before this bar.
+fvrUnitR(float v, array<float> sortedTr) =>
+    array.size(sortedTr) > 0 ? math.max(v, FVR_VR_FLOOR * fvrMedianSorted(sortedTr)) : v
+
+// Core (§3.3) from the sorted body lows and highs of the joined bars.
+// cov(p) = bodies with low <= p minus bodies with high < p. Returns [cBot, cTop, peak coverage]; the Core is na if empty.
+fvrCoverageCore(array<float> lo, array<float> hi, float share, float peakF) =>
+    int n = array.size(lo)
+    int peak = 0
+    float bot = na
+    float top = na
+    if n > 0
+        for i = 0 to n - 1
+            float p = array.get(lo, i)
+            peak := math.max(peak, fvrUpperBound(lo, p) - fvrLowerBound(hi, p))
+        int need = math.max(2, math.min(math.ceil(share * n), math.ceil(peakF * peak)))
+        for i = 0 to n - 1
+            float p = array.get(lo, i)
+            if fvrUpperBound(lo, p) - fvrLowerBound(hi, p) >= need
+                bot := p
+                break
+        for i = n - 1 to 0
+            float p = array.get(hi, i)
+            if fvrUpperBound(lo, p) - fvrLowerBound(hi, p) >= need
+                top := p
+                break
+    [bot, top, peak]
+
+// Midline crossings of a candidate's closes in bar order (§3.2). sgn(x) is +1 for x >= 0, else -1.
+fvrCrossings(array<float> closes) =>
+    int n = array.size(closes)
+    int cross = 0
+    if n > 1
+        float mid = (array.max(closes) + array.min(closes)) / 2
+        for i = 1 to n - 1
+            int s0 = array.get(closes, i - 1) - mid >= 0 ? 1 : -1
+            int s1 = array.get(closes, i) - mid >= 0 ? 1 : -1
+            if s0 != s1
+                cross += 1
+    cross
+
+// Migration test (§3.5). R is the Core of the last m joined bodies (bar order), E the committed Core after joined bar n - m.
+// Returns 16 (migrating up), 32 (migrating down) or 0.
+fvrMigration(array<float> sqLo, array<float> sqHi, int m, float eB, float eT) =>
+    int bits = 0
+    int n = array.size(sqLo)
+    if n >= m and m > 0 and not na(eB) and not na(eT)
+        array<float> lo = array.copy(array.slice(sqLo, n - m, n))
+        array<float> hi = array.copy(array.slice(sqHi, n - m, n))
+        array.sort(lo, order.ascending)
+        array.sort(hi, order.ascending)
+        [rB, rT, rPeak] = fvrCoverageCore(lo, hi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
+        if not na(rB) and not na(rT)
+            float height = rT - rB
+            bool migrating = false
+            if height > 0
+                float inside = math.max(0.0, math.min(rT, eT) - math.max(rB, eB))
+                migrating := inside < 0.5 * height
+            else
+                migrating := rB > eT or rT < eB
+            if migrating
+                bits := (rB + rT) / 2 > (eB + eT) / 2 ? FVR_SHIFT_MIG_UP : FVR_SHIFT_MIG_DOWN
+    bits
 
 // Impulse scan (§2.1). cw holds the closes c_t, c_{t-1}, ..., c_{t-8}; an na entry ends the scan.
 // The scan takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
@@ -59,21 +220,105 @@ fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
                 origin := cn
     [dir, nStar, origin]
 
+// State array (§7.3): header, the current range record while it is FORMING, then the debug tail (empty in M2).
+fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift) =>
+    bool hasRange = rStatus == FVR_ST_FORMING
+    array<float> st = array.from(float(version), float(phase), float(d), x, org, float(kStart), float(kEnd), kLo, kHi, float(kN), float(warm), hasRange ? 1.0 : 0.0)
+    if hasRange
+        // key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift,
+        // final index, last acceptance index, insideRun, seen, link1 key, ov, link2 key, ov
+        array<float> rec = array.from(float(rKey), float(rEnd), float(na), float(rStatus), 0.0, float(rDir), 0.0, 0.0, rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(na), float(na), 0.0, 0.0, float(na), float(na), float(na), float(na))
+        array.concat(st, rec)
+    array.push(st, 0.0)
+    st
+
 // ---- Engine (concept §11.5) ----
-// M1 scope: true range, volatility unit V, closes window cw and the impulse scan with U = V.
-// Call it unconditionally on every bar of its slot. It reads no barstate flags.
-//   o, h, l, c  the slot bar's prices          tOpen      the slot bar's open time
-//   k           impulse size K                 startTime  Calculation start; earlier bars are not counted
-//   tick        the symbol's tick size         vFixed     fixed V for the harness, na otherwise
-//   reset       harness only: reinitialise all state on this bar
-// Returns [counted, cnt (counted bars including this one), tr, v, scanDir, scanN, scanOrigin].
-fvrEngine(float o, float h, float l, float c, int tOpen, float k, int startTime, float tick, float vFixed, bool reset) =>
+// M2 scope: units, impulses, candidates and forming ranges (phases IDLE, IMPULSE, CANDIDATE, FORMING; FORMING
+// rules 2, 4 and 5 of §3.2, including DISSOLVED). Breakouts, LEFT, STALE and EXIT follow in M3.
+// Call it unconditionally on every bar of its slot. barstate flags decide only when the state is exported.
+//   o, h, l, c    the slot bar's prices            tOpen, tClose  the slot bar's open and close time
+//   m, k          minimum range bars M, impulse size K
+//   useFull       true: Full is the active boundary; false: Core
+//   startTime     Calculation start; earlier bars are not counted
+//   tick          the symbol's tick size           vFixed     fixed V for the harness, na otherwise
+//   exportAfter   true for the native call (state after the bar), false for request sites (state after t-1)
+//   reset         harness only: reinitialise all state on this bar
+// Returns the 24 per-bar fields of §7.3 and the debug vector (field 25).
+fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, float k, bool useFull, int startTime, float tick, float vFixed, bool exportAfter, bool reset) =>
+    // State: var scalars and var arrays only (§11.5).
     var int cnt = 0
     var array<float> trWin = array.new<float>()
+    var int lastT = na
+    var int phase = FVR_PH_WARMUP
+    var int d = 0
+    var float x = na
+    var float org = na
+    // Candidate
+    var int kStart = na
+    var int kEnd = na
+    var int kN = 0
+    var float kC0 = na
+    var float kPath = 0.0
+    var float kLo = na
+    var float kHi = na
+    var array<float> kCl = array.new<float>()
+    var array<float> kBLo = array.new<float>()
+    var array<float> kBHi = array.new<float>()
+    var array<float> kTr = array.new<float>()
+    var array<float> kSqL = array.new<float>()
+    var array<float> kSqH = array.new<float>()
+    // Current range
+    var int rKey = na
+    var int rStatus = FVR_ST_NONE
+    var int rDir = 0
+    var int rN = 0
+    var int rNForm = 0
+    var int rEnd = na
+    var int rShift = 0
+    var float rCB = na
+    var float rCT = na
+    var float rFB = na
+    var float rFT = na
+    var float rVR = na
+    var array<float> rBLo = array.new<float>()
+    var array<float> rBHi = array.new<float>()
+    var array<float> rTr = array.new<float>()
+    var array<float> rSqL = array.new<float>()
+    var array<float> rSqH = array.new<float>()
+    var array<float> rHistB = array.new<float>()
+    var array<float> rHistT = array.new<float>()
+    var array<int> exWin = array.new<int>()
     if reset
         cnt := 0
         array.clear(trWin)
-    // Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9).
+        lastT := na
+        phase := FVR_PH_WARMUP
+        d := 0
+        x := na
+        org := na
+        kN := 0
+        kStart := na
+        kEnd := na
+        array.clear(kCl)
+        array.clear(kBLo)
+        array.clear(kBHi)
+        array.clear(kTr)
+        array.clear(kSqL)
+        array.clear(kSqH)
+        rStatus := FVR_ST_NONE
+        rKey := na
+        rN := 0
+        rShift := 0
+        array.clear(rBLo)
+        array.clear(rBHi)
+        array.clear(rTr)
+        array.clear(rSqL)
+        array.clear(rSqH)
+        array.clear(rHistB)
+        array.clear(rHistT)
+        array.clear(exWin)
+
+    // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
     bool counted = not na(c) and tOpen >= startTime
     float c1 = c[1]
     float tr = not counted ? na : (cnt == 0 or na(c1)) ? h - l : math.max(h, c1) - math.min(l, c1)
@@ -82,128 +327,477 @@ fvrEngine(float o, float h, float l, float c, int tOpen, float k, int startTime,
     if cnt < FVR_IMPULSE_WINDOW
         for j = cnt + 1 to FVR_IMPULSE_WINDOW
             array.set(cw, j, na)
-    // Impulse scan with U = V. The phase rules of §3.2 use it from M2 on.
     [sDir, sN, sOrigin] = fvrImpulseScan(cw, v, k, FVR_IMPULSE_EFF)
-    int scanDir = counted ? sDir : 0
-    int scanN = counted ? sN : 0
-    float scanOrigin = counted ? sOrigin : na
+    if not counted
+        sDir := 0
+        sN := 0
+        sOrigin := na
+    int warm = not na(vFixed) ? 0 : math.max(0, FVR_V_MIN_BARS - array.size(trWin))
+
+    // Request sites export the state after t-1, packed before this bar is processed (§7.2).
+    array<float> state = na
+    if not exportAfter and barstate.islast
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rCB, rCT, rFB, rFT, rVR, rN, rShift)
+
+    // ---- Phase rules (§3.1, §3.2) ----
+    int ev = 0
+    int shift = 0
+    float vRbar = na
+    float zLo = na
+    float zHi = na
+    float erCand = na
+    int cross = 0
+    float retr = na
+    float kCB = na
+    float kCT = na
+    if counted
+        if phase == FVR_PH_WARMUP and not na(v)
+            phase := FVR_PH_IDLE
+        // V_r of the candidate or range, from V_t and the TR sample committed after t-1 (§1.2).
+        if phase == FVR_PH_CANDIDATE
+            vRbar := fvrUnitR(v, kTr)
+        else if phase == FVR_PH_FORMING
+            vRbar := fvrUnitR(v, rTr)
+        if phase == FVR_PH_IMPULSE or phase == FVR_PH_CANDIDATE
+            float span = math.abs(x - org)
+            retr := span > 0 ? math.max(0.0, d * (x - c)) / span : 0.0
+        bool startCand = false
+        bool joinCand = false
+        bool clearCand = false
+        if phase == FVR_PH_IDLE
+            if sDir != 0
+                phase := FVR_PH_IMPULSE
+                d := sDir
+                org := sOrigin
+                x := c
+                ev += FVR_EV_IMPULSE
+        else if phase == FVR_PH_IMPULSE
+            if sDir == -d
+                d := -d
+                org := sOrigin
+                x := c
+                ev += FVR_EV_IMPULSE
+            else if d * (c - x) > 0
+                x := c
+            else if d * (x - c) > FVR_CANCEL * math.abs(x - org)
+                phase := FVR_PH_IDLE
+                ev += FVR_EV_CANCEL
+            else
+                phase := FVR_PH_CANDIDATE
+                ev += FVR_EV_CANDIDATE
+                startCand := true
+        else if phase == FVR_PH_CANDIDATE
+            [oDir, oN, oOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
+            if d * (c - x) >= FVR_TAU * v
+                phase := FVR_PH_IMPULSE
+                x := c
+                ev += FVR_EV_RESTART
+                clearCand := true
+            else if oDir == -d
+                phase := FVR_PH_IMPULSE
+                d := -d
+                org := oOrigin
+                x := c
+                ev += FVR_EV_CANCEL + FVR_EV_IMPULSE
+                clearCand := true
+            else if d * (x - c) > FVR_CANCEL * math.abs(x - org)
+                phase := FVR_PH_IDLE
+                ev += FVR_EV_CANCEL
+                clearCand := true
+            else
+                if d * (c - x) > 0
+                    x := c
+                joinCand := true
+        else if phase == FVR_PH_FORMING
+            rVR := vRbar
+            float bE = useFull ? rFB : rCB
+            float tE = useFull ? rFT : rCT
+            zLo := math.max(rFB - FVR_TAU * vRbar, rCB - FVR_ZONE_CORE * vRbar)
+            zHi := math.min(rFT + FVR_TAU * vRbar, rCT + FVR_ZONE_CORE * vRbar)
+            if c > math.max(zHi, tE + FVR_TAU * vRbar) or c < math.min(zLo, bE - FVR_TAU * vRbar)
+                // Rule 2: excursion; the bar does not join. LEFT follows in M3.
+                ev += FVR_EV_EXCURSION
+                fvrPushWindow(exWin, 1, 2 * m)
+            else if c < zLo or c > zHi
+                // Rule 4: outside the zone but not beyond the edge (Full mode only).
+                ev += FVR_EV_NOJOIN
+                fvrPushWindow(exWin, 0, 2 * m)
+            else
+                // Rule 5: the bar joins, unless the Core would be empty or too thin (DISSOLVED).
+                float bLo = math.min(o, c)
+                float bHi = math.max(o, c)
+                fvrSortedInsert(rBLo, bLo)
+                fvrSortedInsert(rBHi, bHi)
+                [cb, ct, pk] = fvrCoverageCore(rBLo, rBHi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
+                int nNew = rN + 1
+                if na(cb) or (nNew >= 2 * m and pk < math.ceil(nNew / FVR_DENSITY_DIV))
+                    ev += FVR_EV_DISSOLVED
+                    phase := FVR_PH_IDLE
+                    rStatus := FVR_ST_NONE
+                    rKey := na
+                    rN := 0
+                    rShift := 0
+                    rCB := na
+                    rCT := na
+                    rFB := na
+                    rFT := na
+                    array.clear(rBLo)
+                    array.clear(rBHi)
+                    array.clear(rTr)
+                    array.clear(rSqL)
+                    array.clear(rSqH)
+                    array.clear(rHistB)
+                    array.clear(rHistT)
+                    array.clear(exWin)
+                else
+                    float nFB = math.min(rFB, l)
+                    float nFT = math.max(rFT, h)
+                    float oB = useFull ? rFB : rCB
+                    float oT = useFull ? rFT : rCT
+                    float nB = useFull ? nFB : cb
+                    float nT = useFull ? nFT : ct
+                    shift := (nT > oT ? 1 : 0) + (nT < oT ? 2 : 0) + (nB > oB ? 4 : 0) + (nB < oB ? 8 : 0)
+                    bool otherChanged = useFull ? (cb != rCB or ct != rCT) : (nFB != rFB or nFT != rFT)
+                    if otherChanged
+                        shift += FVR_SHIFT_OTHER
+                    fvrSortedInsert(rTr, tr)
+                    array.push(rSqL, bLo)
+                    array.push(rSqH, bHi)
+                    rN := nNew
+                    rCB := cb
+                    rCT := ct
+                    rFB := nFB
+                    rFT := nFT
+                    rEnd := tClose
+                    array.push(rHistB, cb)
+                    array.push(rHistT, ct)
+                    if rN >= 2 * m and rN - m >= rNForm
+                        int ei = rN - m - rNForm
+                        shift += fvrMigration(rSqL, rSqH, m, array.get(rHistB, ei), array.get(rHistT, ei))
+                    rShift := shift
+                    fvrPushWindow(exWin, 0, 2 * m)
+
+        if clearCand
+            kN := 0
+            kStart := na
+            kEnd := na
+            array.clear(kCl)
+            array.clear(kBLo)
+            array.clear(kBHi)
+            array.clear(kTr)
+            array.clear(kSqL)
+            array.clear(kSqH)
+        if startCand or joinCand
+            float bLo = math.min(o, c)
+            float bHi = math.max(o, c)
+            if startCand
+                kN := 0
+                kStart := tOpen
+                kC0 := c
+                kPath := 0.0
+                kLo := l
+                kHi := h
+                array.clear(kCl)
+                array.clear(kBLo)
+                array.clear(kBHi)
+                array.clear(kTr)
+                array.clear(kSqL)
+                array.clear(kSqH)
+            else
+                kPath += math.abs(c - c1)
+                kLo := math.min(kLo, l)
+                kHi := math.max(kHi, h)
+            kN += 1
+            kEnd := tClose
+            array.push(kCl, c)
+            fvrSortedInsert(kBLo, bLo)
+            fvrSortedInsert(kBHi, bHi)
+            array.push(kSqL, bLo)
+            array.push(kSqH, bHi)
+            fvrSortedInsert(kTr, tr)
+            [cb, ct, pk] = fvrCoverageCore(kBLo, kBHi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
+            kCB := cb
+            kCT := ct
+            if kN > 1
+                erCand := kPath > 0 ? math.abs(c - kC0) / kPath : 0.0
+            cross := fvrCrossings(kCl)
+            if joinCand
+                bool coreOk = not na(cb) and not na(ct) and ct - cb >= FVR_MIN_CORE_TICKS * tick
+                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS
+                    // Rule 5: FORMING. The candidate's arrays become the range's arrays.
+                    phase := FVR_PH_FORMING
+                    ev += FVR_EV_FORMING
+                    rKey := kStart
+                    rStatus := FVR_ST_FORMING
+                    rDir := d
+                    rN := kN
+                    rNForm := kN
+                    rEnd := kEnd
+                    rShift := 0
+                    rCB := cb
+                    rCT := ct
+                    rFB := kLo
+                    rFT := kHi
+                    rVR := vRbar
+                    rBLo := kBLo
+                    rBHi := kBHi
+                    rTr := kTr
+                    rSqL := kSqL
+                    rSqH := kSqH
+                    kBLo := array.new<float>()
+                    kBHi := array.new<float>()
+                    kTr := array.new<float>()
+                    kSqL := array.new<float>()
+                    kSqH := array.new<float>()
+                    array.clear(kCl)
+                    kN := 0
+                    kStart := na
+                    kEnd := na
+                    rHistB := array.from(cb)
+                    rHistT := array.from(ct)
+                    array.clear(exWin)
+                else if kN >= FVR_CAND_TIMEOUT * m
+                    // Rule 6: timeout.
+                    phase := FVR_PH_IDLE
+                    ev += FVR_EV_CANCEL
+                    kN := 0
+                    kStart := na
+                    kEnd := na
+                    array.clear(kCl)
+                    array.clear(kBLo)
+                    array.clear(kBHi)
+                    array.clear(kTr)
+                    array.clear(kSqL)
+                    array.clear(kSqH)
+
     // Bar t joins the V window only after V_t has been taken (§1.2).
     if counted
         array.push(trWin, tr)
         if array.size(trWin) > FVR_V_MAX_BARS
             array.shift(trWin)
         cnt += 1
-    [counted, cnt, tr, v, scanDir, scanN, scanOrigin]
+        lastT := tOpen
+    // The native call exports the state after this bar (§7.2).
+    if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rCB, rCT, rFB, rFT, rVR, rN, rShift)
+
+    bool hasRange = rStatus != FVR_ST_NONE
+    array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT)
+    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, 0, 0, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, int(na), float(na), warm, state, dbg]
 
 // ==== ENGINE END ====
 
 // ---- Harness inputs ----
-string iCase     = input.string("R", "Case", options = ["R"], tooltip = "R: digitised GBPUSD 15m reference, 2026-12-11 (concept §12.6).")
-int    iFeedFrom = input.int(50, "Feed start (chart bar index)", minval = 9)
-float  iVFixed   = input.float(67.0, "Fixed V (px)", tooltip = "Concept §12.6 fixes V at 67 px, because no bars before #1 are visible.")
-float  iK        = input.float(3.0, "Impulse size (K)")
-float  iTick     = input.float(0.1, "Tick size (px)")
+int   iFeedFrom = input.int(50, "Feed start (chart bar index)", minval = 9)
+float iVFixed   = input.float(67.0, "Fixed V (px)", tooltip = "Concept §12.6 fixes V at 67 px, because no bars before #1 are visible.")
+float iK        = input.float(3.0, "Impulse size (K)")
+int   iM        = input.int(6, "Minimum range bars (M)")
+float iTick     = input.float(0.1, "Tick size (px)")
 
 // ---- Case R: digitised GBPUSD 15m reference bars (concept §12.6, pixels upward) ----
-var array<float> R_O = array.from(210.0, 242, 229, 270, 266, 240, 412, 502, 713, 714, 729, 899, 896, 1040, 952, 1009, 873, 972, 991, 956, 978, 903, 819, 899, 927, 884, 925, 879, 873, 1000, 841, 845, 744, 734, 674, 670, 586, 394, 481, 530, 536, 463, 398, 331, 369, 349, 303, 154, 232, 150, 206, 177, 222, 276, 274, 296, 324, 319, 308, 339, 333, 283, 331, 371, 339)
-var array<float> R_H = array.from(278.0, 259, 294, 286, 313, 435, 503, 749, 809, 766, 978, 995, 1059, 1069, 1040, 1036, 994, 1107, 1023, 1057, 991, 925, 932, 929, 959, 956, 974, 914, 1010, 1000, 859, 857, 801, 737, 763, 715, 587, 504, 533, 600, 563, 487, 459, 440, 376, 363, 305, 233, 244, 219, 221, 226, 282, 330, 308, 335, 335, 319, 354, 357, 346, 339, 397, 386, 395)
-var array<float> R_L = array.from(209.0, 186, 182, 242, 264, 226, 381, 502, 669, 628, 684, 874, 873, 943, 952, 771, 854, 956, 882, 956, 860, 809, 817, 877, 875, 850, 879, 828, 873, 842, 794, 729, 719, 663, 637, 584, 394, 359, 380, 519, 434, 388, 328, 327, 299, 293, 134, 134, 147, 149, 152, 177, 186, 269, 231, 275, 280, 286, 304, 328, 278, 279, 331, 328, 228)
-var array<float> R_C = array.from(245.0, 218, 268, 264, 286, 413, 499, 711, 715, 729, 899, 898, 1042, 953, 1009, 873, 976, 993, 956, 979, 896, 819, 899, 927, 884, 923, 879, 873, 1000, 842, 841, 743, 728, 676, 670, 586, 394, 480, 527, 536, 463, 398, 333, 371, 354, 300, 155, 232, 152, 206, 178, 222, 279, 275, 297, 326, 319, 309, 339, 334, 286, 335, 369, 348, 361)
-// Expected scan direction with U = V on every case bar (M1 exit criterion, concept §13):
-// up at #7 to #11 and #13, down at #32 to #37 and #47, nowhere else.
+var array<float> R_O = array.from(210.0, 242.0, 229.0, 270.0, 266.0, 240.0, 412.0, 502.0, 713.0, 714.0, 729.0, 899.0, 896.0, 1040.0, 952.0, 1009.0, 873.0, 972.0, 991.0, 956.0, 978.0, 903.0, 819.0, 899.0, 927.0, 884.0, 925.0, 879.0, 873.0, 1000.0, 841.0, 845.0, 744.0, 734.0, 674.0, 670.0, 586.0, 394.0, 481.0, 530.0, 536.0, 463.0, 398.0, 331.0, 369.0, 349.0, 303.0, 154.0, 232.0, 150.0, 206.0, 177.0, 222.0, 276.0, 274.0, 296.0, 324.0, 319.0, 308.0, 339.0, 333.0, 283.0, 331.0, 371.0, 339.0)
+var array<float> R_H = array.from(278.0, 259.0, 294.0, 286.0, 313.0, 435.0, 503.0, 749.0, 809.0, 766.0, 978.0, 995.0, 1059.0, 1069.0, 1040.0, 1036.0, 994.0, 1107.0, 1023.0, 1057.0, 991.0, 925.0, 932.0, 929.0, 959.0, 956.0, 974.0, 914.0, 1010.0, 1000.0, 859.0, 857.0, 801.0, 737.0, 763.0, 715.0, 587.0, 504.0, 533.0, 600.0, 563.0, 487.0, 459.0, 440.0, 376.0, 363.0, 305.0, 233.0, 244.0, 219.0, 221.0, 226.0, 282.0, 330.0, 308.0, 335.0, 335.0, 319.0, 354.0, 357.0, 346.0, 339.0, 397.0, 386.0, 395.0)
+var array<float> R_L = array.from(209.0, 186.0, 182.0, 242.0, 264.0, 226.0, 381.0, 502.0, 669.0, 628.0, 684.0, 874.0, 873.0, 943.0, 952.0, 771.0, 854.0, 956.0, 882.0, 956.0, 860.0, 809.0, 817.0, 877.0, 875.0, 850.0, 879.0, 828.0, 873.0, 842.0, 794.0, 729.0, 719.0, 663.0, 637.0, 584.0, 394.0, 359.0, 380.0, 519.0, 434.0, 388.0, 328.0, 327.0, 299.0, 293.0, 134.0, 134.0, 147.0, 149.0, 152.0, 177.0, 186.0, 269.0, 231.0, 275.0, 280.0, 286.0, 304.0, 328.0, 278.0, 279.0, 331.0, 328.0, 228.0)
+var array<float> R_C = array.from(245.0, 218.0, 268.0, 264.0, 286.0, 413.0, 499.0, 711.0, 715.0, 729.0, 899.0, 898.0, 1042.0, 953.0, 1009.0, 873.0, 976.0, 993.0, 956.0, 979.0, 896.0, 819.0, 899.0, 927.0, 884.0, 923.0, 879.0, 873.0, 1000.0, 842.0, 841.0, 743.0, 728.0, 676.0, 670.0, 586.0, 394.0, 480.0, 527.0, 536.0, 463.0, 398.0, 333.0, 371.0, 354.0, 300.0, 155.0, 232.0, 152.0, 206.0, 178.0, 222.0, 279.0, 275.0, 297.0, 326.0, 319.0, 309.0, 339.0, 334.0, 286.0, 335.0, 369.0, 348.0, 361.0)
+// Expected scan direction with U = V on every case bar (M1 exit criterion): up at #7 to #11 and #13, down at #32 to #37 and #47.
 var array<int> R_SCAN = array.from(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+// Expected phase after each bar and events, Core mode #1 to #29 and Full mode #1 to #31 (§12.6.1 to §12.6.3, §12.6.9).
+var array<int> X_PH_CORE = array.from(1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4)
+var array<int> X_PH_FULL = array.from(1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4)
+var array<int> X_EV_CORE = array.from(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 4, 2, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+var array<int> X_EV_FULL = array.from(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 4, 2, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+// Candidate bars #14 to #19 (§12.6.2): n, ER_cand x100, V_r x10, retracement %, crossings; -1 means not listed.
+var array<int> X_C_N = array.from(1, 2, 3, 4, 5, 6)
+var array<int> X_C_ER = array.from(-1, 100, 42, 8, 13, 1)
+var array<int> X_C_VR = array.from(-1, 756, 670, 756, 756, 840)
+var array<int> X_C_RT = array.from(11, 4, 22, 8, 6, 11)
+var array<int> X_C_CR = array.from(-1, 1, 1, 2, 2, 2)
+// Range bars #20 to #29 (§12.6.3): V_r x10, zone low and high x100, Core after, shift code.
+var array<int> X_F_VR = array.from(840, 840, 786, 786, 756, 756, 696, 696, 690, 690)
+var array<int> X_F_ZL = array.from(76800, 76800, 77475, 77475, 77850, 77850, 78600, 78600, 78675, 78675)
+var array<int> X_F_ZH = array.from(111400, 111400, 110725, 110725, 110350, 110350, 109600, 108000, 107925, 107925)
+var array<float> X_F_CB = array.from(873.0, 873.0, 873.0, 873.0, 873.0, 873.0, 873.0, 873.0, 873.0, 873.0)
+var array<float> X_F_CT = array.from(1009.0, 1009.0, 1009.0, 1009.0, 1009.0, 1009.0, 993.0, 993.0, 993.0, 1000.0)
+var array<int> X_F_SH = array.from(0, 0, 0, 0, 0, 0, 2, 0, 0, 1)
+// ---- Case S7 V-shape and S16 persistent swing (§12.5), generated with gen() at V = 67 ----
+var array<float> S7_O = array.from(210.0, 242.0, 229.0, 270.0, 266.0, 240.0, 412.0, 502.0, 713.0, 714.0, 729.0, 899.0, 896.0, 1040.0, 952.0, 1009.0, 901.8, 794.6, 687.4, 580.2, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1)
+var array<float> S7_H = array.from(278.0, 259.0, 294.0, 286.0, 313.0, 435.0, 503.0, 749.0, 809.0, 766.0, 978.0, 995.0, 1059.0, 1069.0, 1040.0, 1025.75, 918.55, 811.35, 704.15, 596.95, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05, 617.05)
+var array<float> S7_L = array.from(209.0, 186.0, 182.0, 242.0, 264.0, 226.0, 381.0, 502.0, 669.0, 628.0, 684.0, 874.0, 873.0, 943.0, 952.0, 885.05, 777.85, 670.65, 563.45, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35, 543.35)
+var array<float> S7_C = array.from(245.0, 218.0, 268.0, 264.0, 286.0, 413.0, 499.0, 711.0, 715.0, 729.0, 899.0, 898.0, 1042.0, 953.0, 1009.0, 901.8, 794.6, 687.4, 580.2, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3, 560.1, 600.3)
+var array<float> S16_O = array.from(210.0, 242.0, 229.0, 270.0, 266.0, 240.0, 412.0, 502.0, 713.0, 714.0, 729.0, 899.0, 896.0, 1042.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565)
+var array<float> S16_H = array.from(278.0, 259.0, 294.0, 286.0, 313.0, 435.0, 503.0, 749.0, 809.0, 766.0, 978.0, 995.0, 1059.0, 1058.75, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565, 1061.502308679, 1018.0295799369, 966.75, 915.4704200631, 871.997691321, 842.9501426435, 842.9501426435, 871.997691321, 915.4704200631, 966.75, 1018.0295799369, 1061.502308679, 1090.5498573565, 1100.75, 1100.75, 1090.5498573565)
+var array<float> S16_L = array.from(209.0, 186.0, 182.0, 242.0, 264.0, 226.0, 381.0, 502.0, 669.0, 628.0, 684.0, 874.0, 873.0, 984.5295799369, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679, 984.5295799369, 933.25, 881.9704200631, 838.497691321, 809.4501426435, 799.25, 799.25, 809.4501426435, 838.497691321, 881.9704200631, 933.25, 984.5295799369, 1028.002308679, 1057.0498573565, 1057.0498573565, 1028.002308679)
+var array<float> S16_C = array.from(245.0, 218.0, 268.0, 264.0, 286.0, 413.0, 499.0, 711.0, 715.0, 729.0, 899.0, 898.0, 1042.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679, 1001.2795799369, 950.0, 898.7204200631, 855.247691321, 826.2001426435, 816.0, 826.2001426435, 855.247691321, 898.7204200631, 950.0, 1001.2795799369, 1044.752308679, 1073.7998573565, 1084.0, 1073.7998573565, 1044.752308679)
 
 // ---- Feed ----
-int  j      = bar_index - iFeedFrom + 1
-int  nCase  = array.size(R_C)
-bool inCase = j >= 1 and j <= nCase
-float fo = inCase ? array.get(R_O, j - 1) : na
-float fh = inCase ? array.get(R_H, j - 1) : na
-float fl = inCase ? array.get(R_L, j - 1) : na
-float fc = inCase ? array.get(R_C, j - 1) : na
+int j = bar_index - iFeedFrom + 1
+caseBar(array<float> a, int jj) =>
+    jj >= 1 and jj <= array.size(a) ? array.get(a, jj - 1) : na
+float ro = caseBar(R_O, j)
+float rh = caseBar(R_H, j)
+float rl = caseBar(R_L, j)
+float rc = caseBar(R_C, j)
+bool inR = not na(rc)
 
-// ---- Engines under test ----
-// A: fixed V, as in the walk-through. B: free V, for the expanding-median check.
-[aCounted, aCnt, aTr, aV, aDir, aN, aOrigin] = fvrEngine(fo, fh, fl, fc, time, iK, 0, iTick, iVFixed, false)
-[bCounted, bCnt, bTr, bV, bDir, bN, bOrigin] = fvrEngine(fo, fh, fl, fc, time, iK, 0, iTick, na, false)
+// ---- Engines under test (each call site keeps its own state) ----
+[aT, aTc, aC, aPh, aD, aX, aO, aEv, aSh, aKey, aSt, aRDir, aBoDir, aBoKind, aCB, aCT, aFB, aFT, aVR, aN, aLk, aLo, aWarm, aState, aDbg] = fvrEngine(ro, rh, rl, rc, time, time_close, iM, iK, false, 0, iTick, iVFixed, true, false)
+[fT, fTc, fC, fPh, fD, fX, fO, fEv, fSh, fKey, fSt, fRDir, fBoDir, fBoKind, fCB, fCT, fFB, fFT, fVR, fN, fLk, fLo, fWarm, fState, fDbg] = fvrEngine(ro, rh, rl, rc, time, time_close, iM, iK, true, 0, iTick, iVFixed, true, false)
+[bT, bTc, bC, bPh, bD, bX, bO, bEv, bSh, bKey, bSt, bRDir, bBoDir, bBoKind, bCB, bCT, bFB, bFT, bVR, bN, bLk, bLo, bWarm, bState, bDbg] = fvrEngine(ro, rh, rl, rc, time, time_close, iM, iK, false, 0, iTick, na, true, false)
+[sT, sTc, sC, sPh, sD, sX, sO, sEv, sSh, sKey, sSt, sRDir, sBoDir, sBoKind, sCB, sCT, sFB, sFT, sVR, sN, sLk, sLo, sWarm, sState, sDbg] = fvrEngine(caseBar(S7_O, j), caseBar(S7_H, j), caseBar(S7_L, j), caseBar(S7_C, j), time, time_close, iM, iK, false, 0, iTick, iVFixed, true, false)
+[pT, pTc, pC, pPh, pD, pX, pO, pEv, pSh, pKey, pSt, pRDir, pBoDir, pBoKind, pCB, pCT, pFB, pFT, pVR, pN, pLk, pLo, pWarm, pState, pDbg] = fvrEngine(caseBar(S16_O, j), caseBar(S16_H, j), caseBar(S16_L, j), caseBar(S16_C, j), time, time_close, iM, iK, false, 0, iTick, iVFixed, true, false)
 
-// ---- Check 2 input: the scan called only on every third case bar ----
-// Bars before the case carry na prices, so the window needs no extra masking here.
-array<float> cw = array.from(fc, fc[1], fc[2], fc[3], fc[4], fc[5], fc[6], fc[7], fc[8])
+float aScanDir = array.get(aDbg, FVR_DBG_SCAN_DIR)
+float aScanN   = array.get(aDbg, FVR_DBG_SCAN_N)
+float aScanOrg = array.get(aDbg, FVR_DBG_SCAN_ORG)
+float bV       = array.get(bDbg, FVR_DBG_V)
+float bTr      = array.get(bDbg, FVR_DBG_TR)
+float bCnt     = array.get(bDbg, FVR_DBG_CNT)
+bool  bCounted = array.get(bDbg, FVR_DBG_COUNTED) > 0
+
+// ---- M1 input: the scan called only on every third case bar ----
+array<float> cw = array.from(rc, rc[1], rc[2], rc[3], rc[4], rc[5], rc[6], rc[7], rc[8])
 int   cDir    = 0
 int   cN      = 0
 float cOrigin = na
-if inCase and j % 3 == 0
+if inR and j % 3 == 0
     [d3, n3, o3] = fvrImpulseScan(cw, iVFixed, iK, FVR_IMPULSE_EFF)
     cDir    := d3
     cN      := n3
     cOrigin := o3
 
-// ---- Check 3 input: brute-force nearest-rank median over engine B's TR history ----
+// ---- M1 input: brute-force nearest-rank median over the free engine's TR history ----
 max_bars_back(bTr, 101)
 float vBrute = na
-if inCase and bCounted and bCnt - 1 >= FVR_V_MIN_BARS
-    int lookback = math.min(bCnt - 1, FVR_V_MAX_BARS)
+if inR and bCounted and bCnt - 1 >= FVR_V_MIN_BARS
+    int lookback = int(math.min(bCnt - 1, FVR_V_MAX_BARS))
     array<float> hist = array.new<float>()
     for i = 1 to lookback
         array.push(hist, bTr[i])
     vBrute := math.max(fvrMedian(hist), FVR_V_FLOOR_TICKS * iTick)
 
-// ---- Checks ----
-var int nScan    = 0
-var int failScan = 0
-var int nCond    = 0
-var int failCond = 0
-var int nV       = 0
-var int failV    = 0
-if inCase and barstate.isconfirmed
-    // Check 1: the scan fires exactly where expected.
-    nScan += 1
-    int expDir = array.get(R_SCAN, j - 1)
-    if aDir != expDir
-        failScan += 1
-        log.error("R #{0}: scan {1}, expected {2}", j, aDir, expDir)
-    if aDir != 0
-        log.info("R #{0}: scan {1} | N* {2} | O {3}", j, aDir > 0 ? "up" : "down", aN, aOrigin)
-    // Check 2: conditional calls give the same result as the unconditional scan.
-    if j % 3 == 0
-        nCond += 1
-        bool sameOrigin = (na(cOrigin) and na(aOrigin)) or (not na(cOrigin) and not na(aOrigin) and cOrigin == aOrigin)
-        if cDir != aDir or cN != aN or not sameOrigin
-            failCond += 1
-            log.error("R #{0}: conditional scan {1}/{2}/{3}, unconditional {4}/{5}/{6}", j, cDir, cN, cOrigin, aDir, aN, aOrigin)
-    // Check 3: V is na during warm-up and equals the brute-force median afterwards.
-    nV += 1
-    bool warm = bCnt - 1 < FVR_V_MIN_BARS
-    bool vOk  = warm ? na(bV) : not na(vBrute) and not na(bV) and math.abs(bV - vBrute) < 1e-9
-    if not vOk
-        failV += 1
-        log.error("R #{0}: V {1}, brute force {2}, warm-up {3}", j, bV, vBrute, warm ? "yes" : "no")
-    if j == nCase
-        bool pass = failScan == 0 and failCond == 0 and failV == 0
-        log.info("R summary | scan {0} of {1} failed | conditional {2} of {3} failed | V {4} of {5} failed | {6}", failScan, nScan, failCond, nCond, failV, nV, pass ? "PASS" : "FAIL")
+// ---- Check bookkeeping: one row per suite ----
+string[] SUITES = array.from("M1 scan on every bar", "M1 conditional calls", "M1 V vs brute force", "R Core #1-#29", "R Full #1-#31", "S7 V-shape", "S16 persistent swing")
+var array<int> nChecks = array.new<int>(7, 0)
+var array<int> nFails = array.new<int>(7, 0)
+var array<string> firstFail = array.new<string>(7, "")
+check(int suite, bool ok, string what) =>
+    array.set(nChecks, suite, array.get(nChecks, suite) + 1)
+    if not ok
+        array.set(nFails, suite, array.get(nFails, suite) + 1)
+        if array.get(firstFail, suite) == ""
+            array.set(firstFail, suite, what)
+        log.error("{0}: {1}", array.get(SUITES, suite), what)
+near(float a, float b, float tol) =>
+    not na(a) and not na(b) and math.abs(a - b) <= tol
+fmt(float x) =>
+    na(x) ? "na" : str.tostring(x, "#.####")
+var int tR14 = na
+var int tS21 = na
+var int tP18 = na
+if j == 14
+    tR14 := time
+if j == 21
+    tS21 := time
+if j == 18
+    tP18 := time
+
+if barstate.isconfirmed and j >= 1
+    string b = "#" + str.tostring(j) + " "
+    // ---- M1 ----
+    if inR
+        int expDir = array.get(R_SCAN, j - 1)
+        check(0, aScanDir == expDir, b + "scan " + fmt(aScanDir) + ", expected " + str.tostring(expDir))
+        if j % 3 == 0
+            bool sameOrigin = (na(cOrigin) and na(aScanOrg)) or near(cOrigin, aScanOrg, 0)
+            check(1, cDir == aScanDir and cN == aScanN and sameOrigin, b + "conditional scan " + str.tostring(cDir) + "/" + str.tostring(cN) + "/" + fmt(cOrigin) + ", unconditional " + fmt(aScanDir) + "/" + fmt(aScanN) + "/" + fmt(aScanOrg))
+        bool warmUp = bCnt - 1 < FVR_V_MIN_BARS
+        check(2, warmUp ? na(bV) : near(bV, vBrute, 1e-9), b + "V " + fmt(bV) + ", brute force " + fmt(vBrute))
+    // ---- R Core, #1 to #29 ----
+    if j <= 29
+        check(3, aPh == array.get(X_PH_CORE, j - 1), b + "phase " + str.tostring(aPh) + ", expected " + str.tostring(array.get(X_PH_CORE, j - 1)))
+        check(3, aEv == array.get(X_EV_CORE, j - 1), b + "events " + str.tostring(aEv) + ", expected " + str.tostring(array.get(X_EV_CORE, j - 1)))
+        if j >= 14 and j <= 19
+            int i = j - 14
+            int nNow = j == 19 ? aN : int(array.get(aDbg, FVR_DBG_K_N))
+            check(3, nNow == array.get(X_C_N, i), b + "n " + str.tostring(nNow))
+            float er = array.get(aDbg, FVR_DBG_ER_CAND)
+            float vr = array.get(aDbg, FVR_DBG_VR)
+            float rt = array.get(aDbg, FVR_DBG_RETR)
+            float cr = array.get(aDbg, FVR_DBG_CROSS)
+            if array.get(X_C_ER, i) >= 0
+                check(3, not na(er) and math.round(er * 100) == array.get(X_C_ER, i), b + "ER_cand " + fmt(er))
+            if array.get(X_C_VR, i) >= 0
+                check(3, not na(vr) and math.round(vr * 10) == array.get(X_C_VR, i), b + "V_r " + fmt(vr))
+            check(3, not na(rt) and math.round(rt * 100) == array.get(X_C_RT, i), b + "retracement " + fmt(rt))
+            if array.get(X_C_CR, i) >= 0
+                check(3, cr == array.get(X_C_CR, i), b + "crossings " + fmt(cr))
+        if j == 19
+            check(3, aKey == tR14, b + "key is not the open time of #14")
+            check(3, near(aCB, 873, 1e-9) and near(aCT, 1009, 1e-9), b + "Core " + fmt(aCB) + " - " + fmt(aCT))
+            check(3, near(aFB, 771, 1e-9) and near(aFT, 1107, 1e-9), b + "Full " + fmt(aFB) + " - " + fmt(aFT))
+        if j >= 20
+            int i = j - 20
+            float vr = array.get(aDbg, FVR_DBG_VR)
+            check(3, not na(vr) and math.round(vr * 10) == array.get(X_F_VR, i), b + "V_r " + fmt(vr))
+            check(3, near(array.get(aDbg, FVR_DBG_ZLO), array.get(X_F_ZL, i) / 100.0, 0.005) and near(array.get(aDbg, FVR_DBG_ZHI), array.get(X_F_ZH, i) / 100.0, 0.005), b + "zone " + fmt(array.get(aDbg, FVR_DBG_ZLO)) + " - " + fmt(array.get(aDbg, FVR_DBG_ZHI)))
+            check(3, near(aCB, array.get(X_F_CB, i), 1e-9) and near(aCT, array.get(X_F_CT, i), 1e-9), b + "Core " + fmt(aCB) + " - " + fmt(aCT))
+            check(3, aSh == array.get(X_F_SH, i), b + "shift " + str.tostring(aSh) + ", expected " + str.tostring(array.get(X_F_SH, i)))
+        if j == 29
+            check(3, aN == 16, b + "n " + str.tostring(aN) + ", expected 16")
+            check(3, near(aFB, 771, 1e-9) and near(aFT, 1107, 1e-9), b + "Full " + fmt(aFB) + " - " + fmt(aFT))
+    // ---- R Full, #1 to #31 (§12.6.9) ----
+    if j <= 31
+        check(4, fPh == array.get(X_PH_FULL, j - 1), b + "phase " + str.tostring(fPh) + ", expected " + str.tostring(array.get(X_PH_FULL, j - 1)))
+        check(4, fEv == array.get(X_EV_FULL, j - 1), b + "events " + str.tostring(fEv) + ", expected " + str.tostring(array.get(X_EV_FULL, j - 1)))
+        if j == 19
+            check(4, near(fFB, 771, 1e-9) and near(fFT, 1107, 1e-9), b + "Full " + fmt(fFB) + " - " + fmt(fFT))
+        if j == 30
+            check(4, near(array.get(fDbg, FVR_DBG_ZLO), 786.75, 0.005), b + "zLo " + fmt(array.get(fDbg, FVR_DBG_ZLO)) + ", expected 786.75")
+        if j == 31
+            check(4, near(array.get(fDbg, FVR_DBG_ZLO), 786.0, 0.005), b + "zLo " + fmt(array.get(fDbg, FVR_DBG_ZLO)) + ", expected 786.00")
+            check(4, fN == 18, b + "n " + str.tostring(fN) + ", expected 18")
+            check(4, near(fFB, 771, 1e-9) and near(fFT, 1107, 1e-9), b + "Full " + fmt(fFB) + " - " + fmt(fFT))
+    // ---- S7 V-shape: CANCEL and IMPULSE at #18; FORMING at #26, s = #21, Core 560.1 to 600.3 ----
+    if j <= array.size(S7_C)
+        check(5, fvrHasFlag(sEv, FVR_EV_FORMING) == (j == 26), b + "FORMING " + (fvrHasFlag(sEv, FVR_EV_FORMING) ? "yes" : "no"))
+        if j == 18
+            check(5, fvrHasFlag(sEv, FVR_EV_CANCEL) and fvrHasFlag(sEv, FVR_EV_IMPULSE), b + "events " + str.tostring(sEv) + ", expected CANCEL and IMPULSE")
+        if j == 26
+            check(5, sKey == tS21, b + "key is not the open time of #21")
+            check(5, near(sCB, 560.1, 0.01) and near(sCT, 600.3, 0.01), b + "Core " + fmt(sCB) + " - " + fmt(sCT))
+    // ---- S16 persistent swing: FORMING at #29, s = #18; at #163 still FORMING, n = 146, Core 826.2 to 1084 ----
+    if j <= array.size(S16_C)
+        check(6, fvrHasFlag(pEv, FVR_EV_FORMING) == (j == 29), b + "FORMING " + (fvrHasFlag(pEv, FVR_EV_FORMING) ? "yes" : "no"))
+        if j == 29
+            check(6, pKey == tP18, b + "key is not the open time of #18")
+        if j == array.size(S16_C)
+            check(6, pPh == FVR_PH_FORMING and pN == 146, b + "phase " + str.tostring(pPh) + ", n " + str.tostring(pN) + ", expected FORMING, 146")
+            check(6, near(pCB, 826.2, 0.01) and near(pCT, 1084, 0.01), b + "Core " + fmt(pCB) + " - " + fmt(pCT))
+        if j >= 29
+            check(6, not fvrHasFlag(pEv, FVR_EV_EXCURSION) and not fvrHasFlag(pEv, FVR_EV_NOJOIN) and not fvrHasFlag(pEv, FVR_EV_DISSOLVED), b + "events " + str.tostring(pEv) + ", every bar must join")
 
 // ---- Output ----
-plotcandle(fo, fh, fl, fc, "Case bars", color = fc >= fo ? color.teal : color.red, wickcolor = color.gray, bordercolor = na)
-plotshape(aDir == 1 ? fl - 15 : na, "Scan up", shape.triangleup, location.absolute, color.teal, size = size.tiny)
-plotshape(aDir == -1 ? fh + 15 : na, "Scan down", shape.triangledown, location.absolute, color.red, size = size.tiny)
-plot(inCase ? j : na, "Case bar", display = display.data_window)
-plot(aDir, "Scan direction", display = display.data_window)
-plot(aN, "Scan window N*", display = display.data_window)
-plot(aOrigin, "Scan origin O", display = display.data_window)
-plot(bV, "Free V", display = display.data_window)
-plot(vBrute, "Free V (brute force)", display = display.data_window)
-if inCase and barstate.isconfirmed and (j == 1 or j % 5 == 0)
-    label.new(bar_index, fh + 40, "#" + str.tostring(j), style = label.style_none, textcolor = color.gray, size = size.tiny)
+plotcandle(ro, rh, rl, rc, "Case R bars", color = rc >= ro ? color.teal : color.red, wickcolor = color.gray, bordercolor = na)
+plot(inR ? j : na, "Case bar", display = display.data_window)
+plot(aPh, "R Core phase", display = display.data_window)
+plot(aEv, "R Core events", display = display.data_window)
+plot(aCB, "R Core cBot", display = display.data_window)
+plot(aCT, "R Core cTop", display = display.data_window)
+plot(aN, "R Core n", display = display.data_window)
+plot(aSh, "R Core shift", display = display.data_window)
+if inR and barstate.isconfirmed and (j == 1 or j % 5 == 0)
+    label.new(bar_index, rh + 40, "#" + str.tostring(j), style = label.style_none, textcolor = color.gray, size = size.tiny)
 
-var table results = table.new(position.top_right, 2, 4, border_width = 1)
+var table results = table.new(position.top_right, 3, 8, border_width = 1)
 if barstate.islast
-    bool done = nScan == nCase
-    table.cell(results, 0, 0, "Case " + iCase, text_color = color.white, bgcolor = color.gray)
-    table.cell(results, 1, 0, done ? (failScan + failCond + failV == 0 ? "PASS" : "FAIL") : "incomplete: " + str.tostring(nScan) + " of " + str.tostring(nCase) + " bars", text_color = color.white, bgcolor = done and failScan + failCond + failV == 0 ? color.green : color.red)
-    table.cell(results, 0, 1, "Scan on every bar")
-    table.cell(results, 1, 1, str.tostring(failScan) + " of " + str.tostring(nScan) + " failed")
-    table.cell(results, 0, 2, "Conditional calls")
-    table.cell(results, 1, 2, str.tostring(failCond) + " of " + str.tostring(nCond) + " failed")
-    table.cell(results, 0, 3, "V vs brute force")
-    table.cell(results, 1, 3, str.tostring(failV) + " of " + str.tostring(nV) + " failed")
+    int total = 0
+    for i = 0 to 6
+        total += array.get(nFails, i)
+    bool done = j >= array.size(S16_C)
+    table.cell(results, 0, 0, "FVR harness", text_color = color.white, bgcolor = color.gray)
+    table.cell(results, 1, 0, done ? (total == 0 ? "PASS" : "FAIL") : "incomplete: needs more bars", text_color = color.white, bgcolor = done and total == 0 ? color.green : color.red)
+    table.cell(results, 2, 0, "first failure", text_color = color.white, bgcolor = color.gray)
+    for i = 0 to 6
+        table.cell(results, 0, i + 1, array.get(SUITES, i))
+        table.cell(results, 1, i + 1, str.tostring(array.get(nFails, i)) + " of " + str.tostring(array.get(nChecks, i)) + " failed")
+        table.cell(results, 2, i + 1, array.get(firstFail, i))
