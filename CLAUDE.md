@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming) and M3 (endings, native alerts and markers) are done. Current milestone: **M4, ledger**.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers) and M3a (quiet continuation, taps and the Taps boundary) are done. Current milestone: **M4, ledger**.
 
 ## Ground rules
 
@@ -33,15 +33,17 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - **Contents:** it holds a verbatim copy of the engine section of [src/fair_value_range.pine](src/fair_value_range.pine), meaning everything between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`. After every engine change, copy that section over verbatim. To check that the copies match (no output means identical):
     `diff <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' src/fair_value_range.pine) <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' tests/harness/fvr_harness.pine)`
   - **Running it:** the harness feeds embedded cases onto chart bars, so it runs on any chart with at least 11,600 bars. Add it to a chart and read its result table at the top right (PASS or FAIL, one row per suite, with the first failure). Failed checks also go to Pine Logs.
-    - **Case R:** the digitised reference bars of §12.6, on three engines (Core and Full at V = 67, and the free expanding V).
-    - **Synthetic cases (§12.5):** fed one after another on one engine, with a reset at each case start. Each case compares its key events after the prefix with an expected string, plus the listed values.
-    - **Sideways suites N1 to N3:** generated in Pine with the PRNG of §12.5, 30 seeds 320 bars apart. Their event rates must equal the table in §12.5.
+    - **Case R:** the digitised reference bars of §12.6, on four engines (Core, Taps and Full at V = 67, and the free expanding V).
+    - **Synthetic cases (§12.5):** fed one after another on one engine, with a reset at each case start. Each case sets its boundary mode and compares its key events after the prefix with an expected string, plus the listed values.
+    - **Sideways suites N1 to N3:** generated in Pine with the PRNG of §12.5, 30 seeds 320 bars apart, each on a Core engine and a Taps engine. Their event rates must equal the two tables in §12.5.
 - **Probes:** each file in [tests/probes/](tests/probes/) is a standalone script that answers one platform question (§12.3). Record each result below.
 - **Reading results through the bridge:** Pine Logs can't be read through the bridge, so every test script also writes its result to a table, which `data tables` reads. Further notes:
   - The replay API exists only after `TradingViewApi.replayApi()` has resolved once.
   - Starting a replay can open a "resume last replay" dialog. Close it.
   - The study's `calculationTime()` gives the run time in ms, used for P7.
   - Don't change this indicator's inputs through the bridge (`indicator set`). It leaves the study in a "Can't parse pine" runtime error. For test runs, load a temporary copy with changed defaults instead.
+  - With two TradingView tabs open, the bridge's command line and its MCP tools can address different tabs. Take screenshots through the same interface that loaded the script.
+  - Bar Replay can load history bars that differ by one tick from the normal chart. When a history-versus-replay comparison (T1) differs, compare the bars' OHLC first.
 
 ## Architecture
 
