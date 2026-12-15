@@ -6,7 +6,7 @@ This document specifies version 1 of the indicator: what it computes, in which o
 
 - Up to three timeframe slots per chart. Each slot uses the chart's timeframe or a higher one.
 - Standard bar and candle charts only.
-- Every decision is taken on a confirmed bar of the slot's timeframe. The only earlier signal is the optional higher-timeframe early warning.
+- Every decision is taken on a confirmed bar of the slot's timeframe. An earlier higher-timeframe signal, the early warning (7.5), is parked.
 - An indicator only. It places no orders and reports no strategy statistics.
 
 **Conventions**
@@ -14,7 +14,7 @@ This document specifies version 1 of the indicator: what it computes, in which o
 - Every threshold is a multiple of the volatility unit V or of the range unit V_r (section 1), never points, pips or percent of price. Two tick floors guard against degenerate data: V is at least 4 ticks, and a Core must be at least 2 ticks tall to form.
 - t counts bars of the slot's own timeframe. o_t, h_t, l_t and c_t are that bar's open, high, low and close.
 - The walk-through numbers (12.6) are screen pixels digitised from a screenshot. They are not prices.
-- D1 to D14 refer to the decisions at the end of this document.
+- D1 to D15 refer to the decisions at the end of this document.
 
 ## 1. Definitions
 
@@ -509,7 +509,7 @@ Requested per-bar fields change on the first chart bar of a new slot bar, when t
 
 - Alerts go out on the first execution, read-only.
 - Markers and lastEvent are set in the confirmed execution.
-- Drawings are rendered in confirmed executions whenever a state array with a new version is present.
+- Drawings are rendered in confirmed executions whenever a state array with a new version is present. A requested slot's state arrives only on the chart bars of its last slot bar. If that is the live chart bar alone, for example in the first chart bar of a new hour with a 1H slot, the slot is also rendered in that bar's unconfirmed executions. Rollback undoes these drawings, so they are redrawn on every tick until the bar closes. **Why:** otherwise a higher-timeframe slot would show nothing for up to one chart bar after loading.
 
 | Mode | Native | Requested |
 |---|---|---|
@@ -520,6 +520,8 @@ Requested per-bar fields change on the first chart bar of a new slot bar, when t
 If a slot bar contains no chart bar, the fields that would have arrived on it are skipped. Their markers and alerts are lost, but the next render shows the state. **Why tOpen:** it is exact in every mode, while chart-bar counts break on gaps.
 
 ### 7.5 Early warning
+
+**Parked** (D15): not part of M6. The rest of this section describes it for a later version.
 
 The early warning is opt-in and off by default, because it fires before the higher-timeframe bar is final. At each confirmed chart bar, for each requested slot with a FORMING range: if the chart close is at least tau * vR beyond the slot's active edge, it sends one warning per slot bar and side. It is informational only.
 
@@ -545,7 +547,7 @@ Only `alert()` is used, because only it can carry the timeframe, edges and close
 | FAILED | Alert: breakout | yes | x-cross |
 | Range becomes mature (chart side, 1.1) | Alert: range mature | yes | none |
 | TAP_TOP, TAP_BOTTOM | Show taps | no | small dot above or below |
-| Early warning | Alert: early warning | requested slots | square |
+| Early warning (parked, 7.5) | Alert: early warning | requested slots | square |
 | LEFT, DISSOLVED, STALE | none | no | circle |
 | REENTRY | Alert: price in former range | yes, off by default | flag |
 | all other events | none | no | Data Window and log in debug mode |
@@ -554,7 +556,7 @@ With "Breakout alerts: mature ranges only", the BREAKOUT and FAILED alerts of a 
 
 ### 8.3 Timing and frequency
 
-Native events and early warnings are sent in the confirmed execution, with `alert.freq_once_per_bar_close`.
+Native events are sent in the confirmed execution, with `alert.freq_once_per_bar_close`.
 
 Requested events are sent with `alert.freq_once_per_bar`, on the first execution of the arrival bar in which the new slot fields are visible.
 - Arrival is detected by comparing the slot's bar time with its value on the previous chart bar, never through `barstate.isnew`.
@@ -569,7 +571,7 @@ RANGE MATURE | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
 BREAKOUT {UP|DOWN} ({strong bar|impulse}, {continuation|reversal}) | from {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}]
 BREAKOUT {UP|DOWN} FAILED | back inside {Core|Taps|Full} {B} - {T} | close {c}
 PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range from {start} to {end} | close {c}[ | taps {top}/{bottom}]
-EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open
+EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open      (parked, 7.5)
 ```
 
 The `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts. In PRICE IN FORMER RANGE, {end} is the close time of the range's last joined bar; one line is sent per range entered on the bar.
@@ -592,7 +594,8 @@ FVR | GBPUSD 15m | RANGE FORMING after DOWN impulse | Core 152 - 232 | since {op
 | Timeframe 1 / 2 / 3 | on/off, timeframe, colour | on, Chart, #2962FF / off, 60, #FF9800 / off, 240, #9C27B0 | slots |
 | Ranges kept per timeframe | int 1 to 30 | 10 | N_keep |
 | Relevance horizon (bars) | int 50 to 5000 | 500 | expiry age |
-| Alert: range forming / breakout / early warning / price in former range | bool | on / on / off / off | alert classes |
+| Alert: range forming / breakout / price in former range | bool | on / on / off | alert classes; the early-warning alert is parked (7.5) |
+| Show status table | bool | on | the status table (10.3) |
 | Show taps | bool | on | tap counts in the box text and the alerts, and a small dot on each tap bar |
 | Taps for a mature range | int 1 to 10 | 3 | taps needed on each side (1.1) |
 | Alert: range mature | bool | off | alert when a range becomes mature |
@@ -655,13 +658,13 @@ Each slot has one `plotshape` per marker type. Each is coloured with its `input.
 | FAILED | x-cross above |
 | LEFT, DISSOLVED, STALE | circle above |
 | REENTRY | flag below |
-| early warning | square above |
+| early warning (parked, 7.5) | square above |
 | TAP_TOP | small dot above |
 | TAP_BOTTOM | small dot below |
 
 ### 10.3 Status table
 
-The status table sits at the top right and is drawn on the last bar. Each slot row shows: timeframe; phase, "warm-up: {k} bars left" or "disabled: {notice}"; active edges; n; last event and its time.
+The status table sits at the top right and is drawn on the last bar while "Show status table" is on. It has one row per slot that is on. Each row shows: timeframe; phase, "warm-up: {k} bars left" or "disabled: {notice}"; active edges; n; last event and its time. The last event leaves out EXCURSION, NOJOIN, DEFER, TAP_TOP and TAP_BOTTOM. The phase, edges and n are those of the last completed slot bar.
 
 ### 10.4 Debug mode
 
@@ -677,8 +680,8 @@ The status table sits at the top right and is drawn on the last bar. Each slot r
 | Object | Use | Limit |
 |---|---|---|
 | Boxes | 3 × ((30 + 1) × 4 + 1) = 375, plus 90 debug candidates = 465 | 500 |
-| Plots | 27 markers + 6 lines + 27 Data Window values = 60, only with input colours (a series colour costs two counts) | 64 |
-| Requests / tables | 3 / 1 | |
+| Plots | 24 markers (27 with the parked early warning) + 6 lines + 27 Data Window values = 57, only with input colours (a series colour costs two counts) | 64 |
+| Requests / tables | 3 / 2 (status, debug) | |
 
 ## 11. Code architecture
 
@@ -855,8 +858,7 @@ UDTs exist only on the chart side:
 5. If `barstate.isconfirmed`:
    - Set markers, native messages and the log for each slot with a new slot bar, then set lastEvent = tOpen.
    - Render each slot whose state version differs from rendered.
-   - Run the early-warning check.
-   - Send native messages and warnings in one `alert(..., alert.freq_once_per_bar_close)`.
+   - Send native messages in one `alert(..., alert.freq_once_per_bar_close)`.
 6. Plot markers, debug lines and Data Window values.
 7. On `barstate.islast`, draw the status table.
 
@@ -1256,7 +1258,7 @@ Full mode:
 | M3a Taps | tap counts, tap envelope, Taps boundary, maturity label and alert, quiet continuation | 12.6.14; S20 to S22; N1 to N3 in Core and Taps mode; T1; the second calibration case on the real chart (11.1) |
 | M4 Ledger | relevance, retention, export, renderer | 12.6.8; S11, S23 to S25; budget with 30 kept |
 | M5 Overlap | links, bands, texts, re-entry alert | S13, S26; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
-| M6 Higher timeframes | validation, request sites with export, arrival, alerts, early warning | P3, P8, T2, T7 |
+| M6 Higher timeframes | validation, request sites with export, arrival, alerts, status table (early warning parked, D15) | P3, P8, T2, T7 |
 | M7 Robustness | invariants, profiling | T3 to T6, T9; no invariant warning on 5 symbols × 3 timeframes |
 | M8 Release | calibration, README | 12.7 targets met; README covers inputs, alerts, usage and status |
 
@@ -1273,14 +1275,14 @@ Full mode:
 | Sideways data still alerts: 1.2 to 1.5 alerts per 100 bars in the suites | rec; suites as ceilings; D1, D2 |
 | A slow drift stretches the Core (S9: 6.4 V tall) | migration bit and text; density floor; D3 |
 | The 100-bar median mixes sessions; gaps can still create impulses (the guard covers breakouts only) | measure in calibration |
-| Requested slots show events one chart bar after the slot close | inherent to non-repainting; early warning opt-in |
+| Requested slots show events one chart bar after the slot close | inherent to non-repainting; the early warning is parked (D15) |
 | State export and other platform behaviour are unverified | P1 to P8 in M0; scalar fallback in P8 |
 | Cost of three requested contexts | `calc_bars_count`; P7, T6 |
 | Harness copy drift; unknown MCP tool set | verbatim markers; every test can be run by hand |
 
 ### 14.2 Open questions for the project owner
 
-The decisions D1 to D14 and their status are listed under "Decisions" at the end of this document.
+The decisions D1 to D15 and their status are listed under "Decisions" at the end of this document.
 
 ## Changes from review
 
@@ -1333,6 +1335,10 @@ Before M5 the owner noted (2026-12-14) that a new range in old value is not the 
 - The rule that ranges are never merged is stated with this reason (6.3).
 - An optional alert on the first close inside an untested former range, off by default (6.1, 8.2, D14).
 
+## Changes after M5
+
+Before M6 the owner asked what higher timeframes add (2026-12-15). Their main use is context: a higher-timeframe range is a larger fair value zone where price is likely to stop, and a chart-timeframe range inside it or a breakout into it reads differently. Their alerts arrive only after the higher-timeframe bar has closed. The owner chose a slim M6 (D15): higher-timeframe ranges are drawn and send the same alerts as the chart timeframe, and a status table shows each slot. The early warning is parked.
+
 ## Decisions
 
 Status as of 2026-12-14. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -1358,3 +1364,4 @@ Status as of 2026-12-14. "Adopted" means the recommended default is in force and
     - The tap envelope is a third boundary variant. Core stays the default.
     - Tap counts change no engine rule. Maturity can filter the breakout alerts, and that filter is off by default.
 14. **D14 Re-entry alert.** Adopted after the owner's note before M5: the first close inside an untested former range can send an alert, off by default (6.1).
+15. **D15 Slim M6.** Decided by the owner before M6: slots, request sites, arrival, alerts and the status table; the early warning (7.5) is parked.
