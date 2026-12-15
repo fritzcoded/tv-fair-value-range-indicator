@@ -509,7 +509,7 @@ fvrPackState(int version, int phase, int d, float x, float org, int kStart, int 
     if hasRange
         array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, links))
     array.concat(st, led)
-    // Debug tail: no cancelled candidates are stored yet (§10.4).
+    // Debug tail: one reserved float, always 0 (§7.3).
     array.push(st, 0.0)
     st
 

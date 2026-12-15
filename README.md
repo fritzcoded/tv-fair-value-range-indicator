@@ -88,7 +88,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Alert: range mature | off | Sends an alert when a range becomes mature. |
 | Breakout alerts: mature ranges only | off | Sends breakout and failed-breakout alerts only for ranges that were mature at the breakout. The markers stay. |
 | Calculation start | off | Ignores bars before this time, so charts with different loaded history show the same ranges. |
-| Debug mode | off | Shows the internal values in the Data Window, an event table and Pine Logs. |
+| Debug mode | off | Shows the internal values in the Data Window, an event table and Pine Logs, and checks the indicator's internal rules. A broken rule appears as a warning in the table. |
 
 ## Development
 

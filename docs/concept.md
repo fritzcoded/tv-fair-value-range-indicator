@@ -250,13 +250,30 @@ The shift code is set on every bar that joins a FORMING range, including the for
 | # | Invariant |
 |---|---|
 | I1 | The confirmed output for slot bar t depends only on slot bars up to t. |
-| I2 | After FORMING, edges, n and status never change again, except FAILED within 3 bars, which resumes the same range. Only ledger fields (relevance, cut, age) change after the end. |
+| I2 | Once a range leaves FORMING, its edges and n never change again, and its status changes only from PENDING to BROKEN, or back to FORMING by FAILED within 3 bars, which resumes the same range. Only ledger fields (relevance, cut, age) change after the end. |
 | I3 | fBot <= cBot <= cTop <= fTop, and eB <= cBot and cTop <= eT. |
 | I4 | At most one FORMING or PENDING range per slot. |
 | I5 | A bar that does not join changes only the excursion window, rec and the taps (3.7). |
 | I6 | Each key emits FORMING exactly once. |
 | I7 | The chart side changes drawings, markers and its own state only in confirmed executions, and draws only from exported state. |
-| I8 | Each slot bar's events are applied at most once, and exactly once when the slot bar contains a chart bar. |
+| I8 | Each slot bar's events are applied at most once, and exactly once when the slot bar and the slot bar after it each contain a chart bar. A requested slot bar is applied on the first chart bar of the next slot bar, so a gap in the chart's data that covers a whole slot bar drops the events of the slot bar before it. This affects history only; the slot's own state is unaffected. |
+
+**Runtime checks.** In debug mode the chart side checks these invariants in confirmed executions, per slot, on each slot bar it commits. "Unchanged" compares with the slot's previous committed bar.
+
+| # | Check |
+|---|---|
+| I2 | While the range stays PENDING with the same key, cBot, cTop, fBot, fTop, eB, eT and n are unchanged. Every ended record of the native state keeps its end, status, edges (Core, Full, Taps) and n from bar to bar. |
+| I3 | On every slot bar with a FORMING or PENDING range, and for every record of the native state. |
+| I4 | The native state holds at most one FORMING or PENDING record, and only as its first record. |
+| I5 | On an EXCURSION or NOJOIN bar on which the range stays FORMING with the same key, without FAILED, the Core, Full and n are unchanged. V_r is not compared: it follows V on every bar (1.2). |
+| I6 | No key emits FORMING twice. The slot keeps the last 50 formed keys. |
+| I8 | Native: the committed slot bar is the chart bar itself. Requested, from the second commit on: its tOpen is greater than lastEvent (at most once). If its tOpen is later than the previous arrival bar, slot bars were skipped; that is allowed only across a gap in the chart's data, so the chart bar before the arrival must lie before the committed slot bar (exactly once). |
+
+Two rule checks run with them: V is at least 4 ticks (native slot, §1.2), and a range forms only with a Core of at least 2 ticks (§3.2).
+
+- **Native state:** for I2 to I4, debug mode exports the native state after every bar. Drawings are still rendered only on the export bar.
+- **Not checked at runtime:** I1 is tested by T1 to T4. I7 follows from the structure of the chart side (§11.8).
+- **Output:** each violation is a warning: `log.warning`, a counter per check in the debug table's first row, and the first 10 warnings as table rows.
 
 ### 3.7 Taps and the tap envelope
 
@@ -499,7 +516,7 @@ Edges, tap counts, vR and n are the values after the bar, frozen after a breakou
 |---|---|
 | Header (12 floats) | version (tOpen of the last processed bar), phase, d, X, O, candidate start, end, low, high, n, warm, record count |
 | Records (28 floats each) | key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift, final index, last acceptance index, insideRun, seen (1 up + 2 down), link1 key, ov, link2 key, ov, eBot, eTop, taps top, taps bottom, re-entry time. Link 1 has the larger ov. The current range comes first while FORMING or PENDING, then the ledger, oldest end first |
-| Debug tail | count, then start, end, low and high of up to 30 cancelled candidates |
+| Debug tail | one float, always 0 (reserved) |
 
 Timestamps in milliseconds are exact in 64-bit floats.
 
@@ -602,7 +619,7 @@ FVR | GBPUSD 15m | RANGE FORMING after DOWN impulse | Core 152 - 232 | since {op
 | Breakout alerts: mature ranges only | bool | off | filter for the breakout and failed-breakout alerts (8.2) |
 | Show candidates | bool | on | faint outline of the current candidate (D4) |
 | Second boundary | enum None, Core, Taps, Full | None | outline another pair of edges |
-| Debug mode | bool | off | cancelled candidates, threshold lines, Data Window, log, invariant checks |
+| Debug mode | bool | off | Data Window, log, debug table, invariant checks |
 | Calculation start | on/off, time | off, 2025-01-01 00:00 UTC | reproducible start |
 
 K and M are the only rules a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy and persistent data and about as many in fat-tailed data (12.5).
@@ -621,7 +638,7 @@ Fixed constants are engine parameters with defaults. The indicator never changes
 | Midline crossings | 2 | Deferral | L < 8, pace K_8 V_r / 8, ER 0.6 |
 | Minimum Core height | 2 ticks | Requested history | 5,000 slot bars |
 | Candidate timeout | 4M | Overlap threshold / links | 0.3 / 2 |
-| Longest range | 300 joined or 600 slot bars | Debug candidates kept | 30 per slot |
+| Longest range | 300 joined or 600 slot bars | | |
 | Tap band | 0.25 of the tap envelope's height | Tap pairing | two levels within tau * V_r |
 
 ## 10. Visualisation
@@ -642,7 +659,6 @@ A box whose start lies before the first chart bar has its left edge clamped to t
 | ended, CONSUMED | 92 | dotted 1 px | cut | `{TF}` |
 | second boundary | none | dotted 1 px | as main box | none |
 | overlap band | 55 | dotted 2 px | as forming range; N's last joined bar once N has ended | band text (6.3) |
-| cancelled candidate (debug) | none | dotted 1 px | frozen | `cancelled` |
 
 A candidate discarded by RESTART or CANCEL disappears on the next render. Text is tiny, at the top left. The tap parts of the text are shown while "Show taps" is on.
 
@@ -668,19 +684,17 @@ The status table sits at the top right and is drawn on the last bar while "Show 
 
 ### 10.4 Debug mode
 
-- Cancelled candidates are drawn, at most 30 per slot.
-- Six step lines for slot 1: T + tau * V_r, B - tau * V_r, zLo, zHi, X and the cancel level.
-- Nine Data Window values per slot: phase, d, X, key, status, n, vR, ev and shift.
+- Ten Data Window values of the native engine: phase, d, X, key, status, n, vR, ev, shift and V.
 - One `log.info` line per event, in confirmed executions only.
-- A debug table at the bottom right with the last 40 events (bar open time in UTC and the event's values) and the check counters. Pine Logs are hard to read from outside TradingView, but tables can be read reliably, so tests read this table.
-- The invariant checks of 3.6.
+- A debug table at the bottom right with the last 40 events (bar open time in UTC and the event's values), the check counters and the first 10 invariant warnings (3.6). Pine Logs are hard to read from outside TradingView, but tables can be read reliably, so tests read this table.
+- The invariant and rule checks of 3.6.
 
 ### 10.5 Object budget
 
 | Object | Use | Limit |
 |---|---|---|
-| Boxes | 3 × ((30 + 1) × 4 + 1) = 375, plus 90 debug candidates = 465 | 500 |
-| Plots | 24 markers (27 with the parked early warning) + 6 lines + 27 Data Window values = 57, only with input colours (a series colour costs two counts) | 64 |
+| Boxes | 3 × ((30 + 1) × 4 + 1) = 375 | 500 |
+| Plots | 24 markers (27 with the parked early warning) + 10 Data Window values = 34 calls, only with input colours (a series colour costs two counts). TradingView reports 58 (T6) | 64 |
 | Requests / tables | 3 / 2 (status, debug) | |
 
 ## 11. Code architecture
@@ -1295,7 +1309,7 @@ The decisions D1 to D15 and their status are listed under "Decisions" at the end
 - Full mode: an excursion must also lie beyond the active edge; closes between the zone and the edge are NOJOIN (S18).
 - Structureless forming: the forming test requires 2 midline crossings (S19), and the M sensitivity was rerun: still 6 only.
 - Warm-up: V uses an expanding window of 20 to 100 bars, warm-up ends by counter, and the status table shows the remaining bars.
-- Candidates are drawn by default and never alert. Rejected: keeping cancelled candidates by default. The premise is wrong: after the cancel bar, the live view and a reload are identical, and Bar Replay reproduces earlier views. They remain visible in debug mode.
+- Candidates are drawn by default and never alert. Rejected: keeping cancelled candidates by default. The premise is wrong: after the cancel bar, the live view and a reload are identical, and Bar Replay reproduces earlier views.
 - Minor issues fixed:
   - forming alerts of requested slots name their link (from per-bar fields)
   - lastEvent and rendered are initialised to 0
@@ -1339,6 +1353,15 @@ Before M5 the owner noted (2026-12-14) that a new range in old value is not the 
 
 Before M6 the owner asked what higher timeframes add (2026-12-15). Their main use is context: a higher-timeframe range is a larger fair value zone where price is likely to stop, and a chart-timeframe range inside it or a breakout into it reads differently. Their alerts arrive only after the higher-timeframe bar has closed. The owner chose a slim M6 (D15): higher-timeframe ranges are drawn and send the same alerts as the chart timeframe, and a status table shows each slot. The early warning is parked.
 
+## Changes in M7
+
+The runtime checks of 3.6 were specified and run on 5 symbols and 9 timeframes. Three invariants were made precise:
+
+- **I2:** "after FORMING" meant once the range leaves FORMING. A forming range's edges change on every joined bar.
+- **I5:** V_r is not compared on bars that don't join, because it follows V on every bar (1.2).
+- **Debug drawings dropped:** cancelled candidates and the six threshold step lines of debug mode were never built. The owner dropped them (2026-12-15); the invariant checks and the debug table cover their use. The state's debug tail stays as one reserved float.
+- **I8:** a requested slot bar is applied on the first chart bar of the next slot bar. On GBPUSD 1H with a D slot, a gap of more than three months in the chart's history dropped the events of the D bar before the gap, although that bar held chart bars. The slot's own state was unaffected. I8 now requires a chart bar in the slot bar after it as well.
+
 ## Decisions
 
 Status as of 2026-12-14. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -1346,7 +1369,7 @@ Status as of 2026-12-14. "Adopted" means the recommended default is in force and
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
 2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12.
 3. **D3 Drift policy.** Adopted: the density floor only, with the migration flag. Alternatives for calibration: a Core height cap in V_r, or ending a range after 2M bars of migration.
-4. **D4 Candidates drawn by default.** Adopted: on, faint and without alerts; cancelled candidates vanish outside debug mode.
+4. **D4 Candidates drawn by default.** Adopted: on, faint and without alerts; cancelled candidates vanish.
 5. **D5 Quiet endings.** Adopted: no alert, marker only.
 6. **D6 Relevance horizon and kept ranges.** Adopted: 500 slot bars and 10 per slot.
 7. **D7 Default slots.** Adopted: chart only, with 1H and 4H available as presets.
