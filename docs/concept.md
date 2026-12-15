@@ -874,7 +874,7 @@ UDTs exist only on the chart side:
 - Use `xloc.bar_time` with millisecond timestamps only.
 - Log only in confirmed executions and in debug mode. Build strings with `str.tostring(x, format.mintick)` and `str.format_time(t, pattern, syminfo.timezone)`.
 - Never count drawings with `box.all`. At the `max_boxes_count` limit it can briefly hold more boxes than the limit during unconfirmed executions (P1).
-- In Bar Replay, a script with `request.security()` can run the confirmed execution of a bar twice (P3). Every chart-side change and every alert must therefore be idempotent, which rendering on a new state version only already ensures.
+- A script with `request.security()` can run the confirmed execution of a bar twice: in Bar Replay (P3) and live (T7). Every chart-side change and every alert must therefore be idempotent, which rendering on a new state version only already ensures. A native alert is then called twice with the same message; `alert.freq_once_per_bar_close` sends it once.
 - A requested D bar can have a nominal close inside a trading pause, for example on Friday for forex. Do not compare `time_close("D")` with the chart bar's close; use the change of the slot's bar time (P3, P4).
 
 ## 12. Testing and calibration plan

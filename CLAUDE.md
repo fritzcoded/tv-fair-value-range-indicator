@@ -79,6 +79,16 @@ Fill this table in M0. If a probe fails, update the concept first, using the fal
 | P7 Structure and cost | Pass. The 24-element site with an array compiles. On GBPUSD 15m (21,646 bars, 3 requests of 5,000 bars) work factor 1 takes 8.9 s; the plan limit is 40 s (RE10110 between factors 6 and 10). Time grows by about 8.3 s per factor. | 2026-12-14 |
 | P8 State export | Pass. For 60 and D, the state arrives exactly on the chart bars of the last slot bar in history, on every replay bar and live (slot 5 on 1m), with the content of the per-bar fields and without a runtime error. | 2026-12-14 |
 
+## Test results
+
+Results of the chart tests of §12.4 that need a live chart or a second chart.
+
+| Test | Result | Date |
+|---|---|---|
+| T2 Requested equals native | Pass. GBPUSD, slot 60 on 15m against the native 60 chart, Calculation start 2026-11-01: 20 of 20 events from 2026-12-10 12:00 and 9 of 9 ledger records identical. | 2026-12-14 |
+| T7 Live alerts | Pass. GBPUSD 1m with slots 1m, 5m and 15m (K = 2 for more events), one alert on "Any alert() function call". Four alerts fired, each once, with the script's text and the "bar closed" suffix: requested ones at the arrival bar's open (0 s), the native one at the bar close. Every execution of a requested arrival bar (26 to 29 per bar) carried the same full message from the first one. The native confirmed execution ran twice per bar, with the same message, and was sent once. | 2026-12-15 |
+| Load with three slots | Pass. GBPUSD 15m with slots 15m, 1H and 4H: 375 boxes (limit 500), 3.7 s calculation time, no runtime error, 9/9/8 ledger records. | 2026-12-15 |
+
 ## Pine Script pitfalls
 
 See §11.9 of the concept. The ones that break things silently:
