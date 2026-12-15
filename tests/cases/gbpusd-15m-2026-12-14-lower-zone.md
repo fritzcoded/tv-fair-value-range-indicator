@@ -77,3 +77,19 @@ Full history, without a calculation start, default inputs. Both visits stay on t
 
 - **Link:** r2 links to r0 on its forming bar (2026-12-11 18:45 UTC), with ov 71% in Core mode and 97% in Taps mode. The forming alert names r0.
 - **Two ranges, not one:** the second visit is not merged into the first. Its edges stay its own (Core 153 to 232 px at forming, later 257 to 377 px), as the owner expects: the zone is the same, the fair value inside it has shifted.
+
+### M6
+
+The 15m chart with a second timeframe of 1H, default inputs otherwise. Times are 1H bar open times in UTC. Each event appears on the first 15m bar after its 1H bar has closed, one hour later.
+
+| 1H bar | Event | Shown on the 15m chart at |
+|---|---|---|
+| 2026-12-11 02:00 | FORMING on the first visit: Core 176 to 353 px, taps 1/2 | 03:00 |
+| 2026-12-11 07:00 | BREAKOUT_UP decided by a strong bar, together with a new impulse; Core 145 to 352 px | 08:00 |
+| 2026-12-14 00:00 | FORMING on the second visit: Core 276 to 378 px, linked to the first-visit range with ov 75% | 01:00 |
+| 2026-12-14 07:00 | BREAKOUT_DOWN, Core 276 to 378 px, taps 2/2 | 08:00 |
+
+- **First visit:** the 1H range forms about four hours after the 15m range (2026-12-10 22:15). Its Core lies inside the marked zone.
+- **Second visit:** a separate 1H range, linked to the first one, as on 15m.
+- **Breakout:** the 1H breakout of the second visit reaches the chart at 08:00, right after the 15m bar of 07:45 that carries the labelled breakout.
+- **T2:** with a calculation start of 2026-11-01, the 1H timeframe requested on this 15m chart gave the same 20 events (from 2026-12-10 12:00) and the same 9 ledger records as the indicator on a 1H chart.
