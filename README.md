@@ -57,7 +57,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 
 **On the chart:**
 
-- **Candidate:** a dotted outline while the bars after an impulse are tested as a range.
+- **Candidate:** a dotted outline while the bars after an impulse are tested as a range. A small new high or low in the direction of the impulse belongs to the pause. A clear one shows that the impulse is still running, and the outline starts again.
 - **Forming range:** a solid box with its bar count and its taps, such as "15m forming, 14 bars, taps 3/2". "Mature" means the range has enough taps on each side. "Migrating up" or "migrating down" means the range's value zone is drifting.
 - **Unconfirmed breakout:** the box turns dashed and freezes. The breakout is confirmed three bars later, or fails if price closes back inside.
 - **Past ranges:** a thin box from the range's start, extended to the right. A solid border means price hasn't come back into the range since it ended. A dashed border means price has closed inside it again (tested), or has closed inside it for at least two bars in a row (accepted). Once price has closed clearly beyond both edges, the box turns dotted and ends at that bar (consumed).

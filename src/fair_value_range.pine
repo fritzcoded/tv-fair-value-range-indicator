@@ -2,9 +2,9 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Status: milestone M7 (impulses, candidates, forming ranges, taps, breakouts with pending, failed and confirmed results,
-// quiet endings, alerts and markers, the ledger of ended ranges, overlap links, up to three timeframe slots, and the
-// invariant checks of debug mode).
+// Status: milestone M8, release calibration (impulses, candidates, forming ranges, taps, breakouts with pending, failed
+// and confirmed results, quiet endings, alerts and markers, the ledger of ended ranges, overlap links, up to three
+// timeframe slots, and the invariant checks of debug mode).
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -16,6 +16,7 @@ int   FVR_V_MAX_BARS      = 100     // V uses at most the last 100 counted bars 
 float FVR_V_FLOOR_TICKS   = 4.0     // V is at least 4 ticks (§1.2)
 float FVR_VR_FLOOR        = 0.6     // V_r floor factor on the range's median TR (§1.2)
 float FVR_TAU             = 0.25    // buffer in units of V or V_r (§1.2)
+float FVR_RESTART         = 0.75    // a close this many V beyond X restarts a candidate (§3.2)
 int   FVR_IMPULSE_WINDOW  = 8       // longest impulse window in bars (§2.1)
 float FVR_IMPULSE_EFF     = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
 float FVR_CANCEL          = 0.5     // retracement share that cancels an impulse or candidate (§3.2)
@@ -924,7 +925,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 ev += FVR_EV_CANCEL
         else if phase == FVR_PH_CANDIDATE
             [oDir, oN, oOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
-            if d * (c - x) >= FVR_TAU * v
+            if d * (c - x) >= FVR_RESTART * v
                 phase := FVR_PH_IMPULSE
                 x := c
                 ev += FVR_EV_RESTART
@@ -1906,12 +1907,13 @@ plot(iDebug ? eShift : na, "Shift", display = display.data_window)
 plot(iDebug ? dV : na, "V", display = display.data_window)
 
 // @function One event row of the debug table: the slot bar's open time in UTC, the slot, the events, the phase and, with
-// a range, its edges, n, taps and link. Requested slots add the open time of the chart bar on which the fields arrived.
+// a range, its edges, n, taps, key (the range's first bar) and link. Requested slots add the open time of the chart bar
+// on which the fields arrived.
 // @param s The slot. It is only read.
 // @param sn The slot bar's fields.
 // @returns The row.
 fvrDbgEvent(Slot s, Snap sn) =>
-    string edges = sn.status != FVR_ST_NONE ? " | Core " + fvrPrice(sn.cB) + " - " + fvrPrice(sn.cT) + " | Full " + fvrPrice(sn.fB) + " - " + fvrPrice(sn.fT) + " | Taps " + fvrPrice(sn.eB) + " - " + fvrPrice(sn.eT) + " | n " + str.tostring(sn.n) + " | taps " + str.tostring(sn.tapsT) + "/" + str.tostring(sn.tapsB) + (na(sn.linkKey) ? "" : " | link " + str.format_time(sn.linkKey, "yyyy-MM-dd HH:mm", "UTC") + " " + str.tostring(math.round(sn.linkOv * 100)) + "%") : ""
+    string edges = sn.status != FVR_ST_NONE ? " | Core " + fvrPrice(sn.cB) + " - " + fvrPrice(sn.cT) + " | Full " + fvrPrice(sn.fB) + " - " + fvrPrice(sn.fT) + " | Taps " + fvrPrice(sn.eB) + " - " + fvrPrice(sn.eT) + " | n " + str.tostring(sn.n) + " | taps " + str.tostring(sn.tapsT) + "/" + str.tostring(sn.tapsB) + " | key " + str.format_time(sn.key, "yyyy-MM-dd HH:mm", "UTC") + (na(sn.linkKey) ? "" : " | link " + str.format_time(sn.linkKey, "yyyy-MM-dd HH:mm", "UTC") + " " + str.tostring(math.round(sn.linkOv * 100)) + "%") : ""
     string arrived = s.mode == 2 ? " | arrived " + str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") : ""
     str.format_time(sn.tOpen, "yyyy-MM-dd HH:mm", "UTC") + " | " + s.label + " | " + fvrEventNames(sn.ev) + " | " + fvrPhaseName(sn.phase) + edges + arrived
 

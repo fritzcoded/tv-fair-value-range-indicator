@@ -30,6 +30,7 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - **Setup:** register it with local scope, so no paths end up in the repo: `claude mcp add --scope local tradingview -- node <install-path>/src/server.js`.
   - **Requirement:** TradingView Desktop must run with `--remote-debugging-port=9222`.
 - **Harness:** [tests/harness/fvr_harness.pine](tests/harness/fvr_harness.pine) is the test runner (§12.2).
+  - **Size limit:** the harness is close to Pine's limit of 100,256 compiled tokens. The bridge's `pine check` doesn't report this error; only the chart does. Keep check texts short, and build shared ones once per bar.
   - **Contents:** it holds a verbatim copy of the engine section of [src/fair_value_range.pine](src/fair_value_range.pine), meaning everything between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`. After every engine change, copy that section over verbatim. To check that the copies match (no output means identical):
     `diff <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' src/fair_value_range.pine) <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' tests/harness/fvr_harness.pine)`
   - **Running it:** the harness feeds embedded cases onto chart bars, so it runs on any chart with at least 11,800 bars. Add it to a chart and read its result table at the top right (PASS or FAIL, one row per suite, with the first failure). Failed checks also go to Pine Logs.
@@ -95,6 +96,8 @@ Results of the chart tests of §12.4 that need a live chart or a second chart.
 | T4 Start independence | Pass. GBPUSD 15m, Calculation start 2026-03-02 and 2026-03-30 (about 1,900 bars apart): per-day hashes of all events, statuses, Core edges, n and links are identical on all 214 days from the first day both runs start IDLE (2026-04-09). | 2026-12-15 |
 | T5 Scale invariance | Pass. GBPUSD 15m against GBPUSD*1000: 221 event, alert and ledger rows identical, 656 prices exactly × 1000. The expression keeps GBPUSD's tick (0.00001), so the tick floors do not scale; they don't bind on GBPUSD. | 2026-12-15 |
 | T6 Load and budget | Pass. GBPUSD 15m, slots 15m, 1H and 4H, 30 kept, debug on, 21,712 bars: 375 boxes (limit 500), 58 plots (limit 64), 4.2 s, no error, 0 invariant warnings. | 2026-12-15 |
+| T8 Harness (M8) | Pass. Candidate restart at 0.75 V (D18): every suite of 12.5 and 12.6 passes on GBPUSD 15m. With the old 0.25 V in the harness, it fails at #46 and in S8, S27, N2 and N3. | 2026-12-15 |
+| Reference day (M8) | Pass. GBPUSD 15m at the real V: all alerts from 2026-12-10 22:15 on are the same as before the new restart threshold, 0 invariant warnings. | 2026-12-15 |
 | T9 Illiquid symbol | Pass. 1m, debug mode: ZO1! (tick 0.25, 11,720 bars) 115 ranges formed, 69 breakouts; PA1! (tick 0.5, 21,501 bars) 55 formed, 19 breakouts. Smallest V 4 ticks and smallest Core at forming 2 ticks on both: the floors bind and hold. | 2026-12-15 |
 
 ## Pine Script pitfalls
