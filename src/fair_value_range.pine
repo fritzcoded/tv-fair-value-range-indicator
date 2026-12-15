@@ -2,8 +2,9 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Status: milestone M6 (impulses, candidates, forming ranges, taps, breakouts with pending, failed and confirmed results,
-// quiet endings, alerts and markers, the ledger of ended ranges, overlap links, and up to three timeframe slots).
+// Status: milestone M7 (impulses, candidates, forming ranges, taps, breakouts with pending, failed and confirmed results,
+// quiet endings, alerts and markers, the ledger of ended ranges, overlap links, up to three timeframe slots, and the
+// invariant checks of debug mode).
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -508,7 +509,7 @@ fvrPackState(int version, int phase, int d, float x, float org, int kStart, int 
     if hasRange
         array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, links))
     array.concat(st, led)
-    // Debug tail: no cancelled candidates are stored yet (§10.4).
+    // Debug tail: one reserved float, always 0 (§7.3).
     array.push(st, 0.0)
     st
 
@@ -1265,7 +1266,7 @@ bool   iAlertMat  = input.bool(false, "Alert: range mature", group = GRP_TAPS, t
 bool   iBoMature  = input.bool(false, "Breakout alerts: mature ranges only", group = GRP_TAPS, tooltip = "Sends breakout and failed-breakout alerts only for ranges that were mature at the breakout. The markers stay.")
 bool   iUseStart  = input.bool(false, "Calculation start", inline = "start", tooltip = "Bars before this time are ignored. Use it to get the same ranges on charts with different loaded history.")
 int    iStart     = input.time(timestamp("01 Jan 2025 00:00 +0000"), "", inline = "start")
-bool   iDebug     = input.bool(false, "Debug mode", tooltip = "Shows the engine's values in the Data Window, an event table and Pine Logs.")
+bool   iDebug     = input.bool(false, "Debug mode", tooltip = "Shows the engine's values in the Data Window, an event table and Pine Logs, and checks the internal rules (invariants). A broken rule appears as a warning in the table.")
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
@@ -1464,6 +1465,9 @@ type Snap
 // @field ledOthers The ended ranges' second-boundary boxes.
 // @field ledBands The ended ranges' overlap bands.
 // @field dbgLedger The ledger rows of the debug table.
+// @field arrival Debug mode: the chart time of the last bar on which the slot committed a slot bar (I8).
+// @field formed Debug mode: the keys of the last 50 ranges that formed (I6).
+// @field ledSig Debug mode: per ended record of the native state its key, end, status, six edges and n (I2).
 type Slot
     int num
     int mode
@@ -1489,6 +1493,9 @@ type Slot
     array<box> ledOthers
     array<box> ledBands
     array<string> dbgLedger
+    int arrival
+    array<int> formed
+    array<float> ledSig
 
 // @function A hidden, transparent box for a slot's pool (concept §10.1).
 // @param col The slot colour.
@@ -1511,6 +1518,8 @@ fvrNewSlot(int num, int mode, string tf, color col, string notice) =>
     s.ledOthers := array.new<box>()
     s.ledBands := array.new<box>()
     s.dbgLedger := array.new<string>()
+    s.formed := array.new<int>()
+    s.ledSig := array.new<float>()
     if mode > 0
         s.candBox := fvrPoolBox(col)
         s.rangeBox := fvrPoolBox(col)
@@ -1530,7 +1539,7 @@ var Slot s3 = fvrNewSlot(3, m3, tf3, iColor3, notice3)
 
 // ---- Engines (concept §7.2, §11.6) ----
 // The native engine always runs, even if no slot is native.
-[eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, bounds, startTime, syminfo.mintick, na, iKeep, iHorizon, true, false, false)
+[eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, bounds, startTime, syminfo.mintick, na, iKeep, iHorizon, true, iDebug, false)
 
 // @function The snapshot of a requested slot (concept §11.6): the engine on the slot's own bars. The per-bar fields are
 // those of the previous slot bar ([1], the non-repainting pattern with lookahead on), and the state array, packed before
@@ -1940,10 +1949,141 @@ fvrDbgLedger(Slot s, array<float> st, int idxNow) =>
 // @param s The slot. Changed in place.
 // @param sn The slot's fields on this chart bar.
 fvrRenderSlot(Slot s, Snap sn) =>
-    if s.mode > 0 and not na(sn) and not na(sn.state) and array.get(sn.state, 0) != s.rendered
+    // In debug mode the native state comes after every bar (for the checks of §3.6); it is still drawn on the export bar only.
+    bool exportBar = s.mode == 2 or not iDebug or barstate.islast or barstate.islastconfirmedhistory
+    if s.mode > 0 and exportBar and not na(sn) and not na(sn.state) and array.get(sn.state, 0) != s.rendered
         fvrRender(s, sn.state)
         if iDebug
             fvrDbgLedger(s, sn.state, int(dCnt) - 1)
+
+// ---- Invariant and rule checks (concept §3.6), debug mode only ----
+var array<string> INV_NAMES = array.from("I2", "I3", "I4", "I5", "I6", "I8", "V floor", "Core floor")
+var array<int> invCounts = array.new<int>(8, 0)
+var array<string> invRows = array.new<string>()
+
+// @function Records one invariant or rule warning (concept §3.6): its counter, a log line and, for the first 10, a row
+// of the debug table.
+// @param idx The check's index in INV_NAMES.
+// @param label The slot label.
+// @param t The slot bar's open time.
+// @param detail What was found.
+fvrWarn(int idx, string label, int t, string detail) =>
+    array.set(invCounts, idx, array.get(invCounts, idx) + 1)
+    string row = "WARN " + array.get(INV_NAMES, idx) + " | " + label + " " + str.format_time(t, "yyyy-MM-dd HH:mm", "UTC") + " | " + detail
+    log.warning("FVR {0}", row)
+    if array.size(invRows) < 10
+        array.push(invRows, row)
+
+// @function Whether two values are the same, within a millionth of a tick; two na values are the same.
+// @param a The first value.
+// @param b The second value.
+// @returns true if both are na, or both are set and differ by at most a millionth of a tick.
+fvrSame(float a, float b) =>
+    (na(a) and na(b)) or (not na(a) and not na(b) and math.abs(a - b) <= syminfo.mintick * 1e-6)
+
+// @function Invariant I3 (concept §3.6): the Full contains the Core, and the tap envelope contains the Core.
+// @param cB The Core bottom.
+// @param cT The Core top.
+// @param fB The Full bottom.
+// @param fT The Full top.
+// @param eB The tap envelope bottom.
+// @param eT The tap envelope top.
+// @returns true if fB <= cB <= cT <= fT, eB <= cB and cT <= eT, within a millionth of a tick.
+fvrOrdered(float cB, float cT, float fB, float fT, float eB, float eT) =>
+    float eps = syminfo.mintick * 1e-6
+    fB <= cB + eps and cB <= cT + eps and cT <= fT + eps and eB <= cB + eps and cT <= eT + eps
+
+// @function The edges of a record or a slot bar as text, for a warning.
+// @param cB The Core bottom.
+// @param cT The Core top.
+// @param fB The Full bottom.
+// @param fT The Full top.
+// @param eB The tap envelope bottom.
+// @param eT The tap envelope top.
+// @param n The joined bar count.
+// @returns The text.
+fvrEdgeText(float cB, float cT, float fB, float fT, float eB, float eT, float n) =>
+    "Core " + fvrPrice(cB) + " - " + fvrPrice(cT) + " | Full " + fvrPrice(fB) + " - " + fvrPrice(fT) + " | Taps " + fvrPrice(eB) + " - " + fvrPrice(eT) + " | n " + str.tostring(n)
+
+// @function The per-bar checks of one committed slot bar (concept §3.6): I2 (pending range frozen), I3, I5, I6, I8 and
+// the Core floor. Runs before the commit, so the slot's last fields are those of the previous slot bar.
+// @param s The slot. Changed in place: arrival and formed.
+// @param sn The slot bar's fields.
+fvrCheckBar(Slot s, Snap sn) =>
+    Snap p = s.last
+    // I8: at most once, and no slot bar skipped.
+    if s.mode == 1
+        if sn.tOpen != time
+            fvrWarn(5, s.label, sn.tOpen, "native slot bar is not the chart bar")
+    else
+        if not na(s.last) and sn.tOpen <= s.lastEvent
+            fvrWarn(5, s.label, sn.tOpen, "slot bar committed again (last " + str.format_time(s.lastEvent, "yyyy-MM-dd HH:mm", "UTC") + ")")
+        // A skip is possible only across a gap in the chart's data: then the chart bar before this one lies in an earlier
+        // slot bar.
+        if not na(s.arrival) and sn.tOpen > s.arrival and time[1] >= sn.tOpen
+            fvrWarn(5, s.label, sn.tOpen, "skipped the slot bar containing " + str.format_time(s.arrival, "yyyy-MM-dd HH:mm", "UTC"))
+        s.arrival := time
+    bool hasRange = sn.status == FVR_ST_FORMING or sn.status == FVR_ST_PENDING
+    if hasRange and not fvrOrdered(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT)
+        fvrWarn(1, s.label, sn.tOpen, fvrEdgeText(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.n))
+    if fvrHasFlag(sn.ev, FVR_EV_FORMING)
+        if sn.cT - sn.cB < FVR_MIN_CORE_TICKS * syminfo.mintick - syminfo.mintick * 1e-6
+            fvrWarn(7, s.label, sn.tOpen, "Core " + fvrPrice(sn.cB) + " - " + fvrPrice(sn.cT) + " is under " + str.tostring(FVR_MIN_CORE_TICKS) + " ticks")
+        if array.includes(s.formed, sn.key)
+            fvrWarn(4, s.label, sn.tOpen, "key " + str.format_time(sn.key, "yyyy-MM-dd HH:mm", "UTC") + " formed again")
+        array.push(s.formed, sn.key)
+        if array.size(s.formed) > 50
+            array.shift(s.formed)
+    if not na(p) and not na(sn.key) and sn.key == p.key
+        bool same = fvrSame(sn.cB, p.cB) and fvrSame(sn.cT, p.cT) and fvrSame(sn.fB, p.fB) and fvrSame(sn.fT, p.fT) and sn.n == p.n
+        if p.status == FVR_ST_PENDING and sn.status == FVR_ST_PENDING and not (same and fvrSame(sn.eB, p.eB) and fvrSame(sn.eT, p.eT))
+            fvrWarn(0, s.label, sn.tOpen, "pending range changed: " + fvrEdgeText(p.cB, p.cT, p.fB, p.fT, p.eB, p.eT, p.n) + " -> " + fvrEdgeText(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.n))
+        bool noJoin = fvrHasFlag(sn.ev, FVR_EV_EXCURSION) or fvrHasFlag(sn.ev, FVR_EV_NOJOIN)
+        if noJoin and p.status == FVR_ST_FORMING and sn.status == FVR_ST_FORMING and not fvrHasFlag(sn.ev, FVR_EV_FAILED) and not same
+            fvrWarn(3, s.label, sn.tOpen, "range changed on a bar that does not join: " + fvrEdgeText(p.cB, p.cT, p.fB, p.fT, p.eB, p.eT, p.n) + " -> " + fvrEdgeText(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.n))
+
+// @function The checks of a slot's state array (concept §3.6): I3 for every record, I4, and I2 for ended records against
+// the slot's previous state.
+// @param s The slot. Changed in place: ledSig.
+// @param st The state array.
+// @param t The open time of the slot bar the state describes.
+fvrCheckState(Slot s, array<float> st, int t) =>
+    int nRec = int(array.get(st, 11))
+    int nOpen = 0
+    array<float> sig = array.new<float>()
+    if nRec > 0
+        for i = 0 to nRec - 1
+            int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
+            float status = array.get(st, b + FVR_RC_STATUS)
+            float cB = array.get(st, b + FVR_RC_CBOT)
+            float cT = array.get(st, b + FVR_RC_CTOP)
+            float fB = array.get(st, b + FVR_RC_FBOT)
+            float fT = array.get(st, b + FVR_RC_FTOP)
+            float eB = array.get(st, b + FVR_RC_EBOT)
+            float eT = array.get(st, b + FVR_RC_ETOP)
+            float n = array.get(st, b + FVR_RC_N)
+            if not fvrOrdered(cB, cT, fB, fT, eB, eT)
+                fvrWarn(1, s.label, t, "record " + str.format_time(int(array.get(st, b + FVR_RC_KEY)), "yyyy-MM-dd HH:mm", "UTC") + ": " + fvrEdgeText(cB, cT, fB, fT, eB, eT, n))
+            if status == FVR_ST_FORMING or status == FVR_ST_PENDING
+                nOpen += 1
+                if i > 0
+                    fvrWarn(2, s.label, t, "open record at position " + str.tostring(i))
+            else
+                array.concat(sig, array.from(array.get(st, b + FVR_RC_KEY), array.get(st, b + FVR_RC_END), status, cB, cT, fB, fT, eB, eT, n))
+    if nOpen > 1
+        fvrWarn(2, s.label, t, str.tostring(nOpen) + " open records")
+    int nOld = array.size(s.ledSig) / 10
+    int nNew = array.size(sig) / 10
+    if nOld > 0 and nNew > 0
+        for i = 0 to nOld - 1
+            for j = 0 to nNew - 1
+                if array.get(s.ledSig, i * 10) == array.get(sig, j * 10)
+                    bool same = true
+                    for f = 1 to 9
+                        same := same and fvrSame(array.get(s.ledSig, i * 10 + f), array.get(sig, j * 10 + f))
+                    if not same
+                        fvrWarn(0, s.label, t, "ended record " + str.format_time(int(array.get(sig, j * 10)), "yyyy-MM-dd HH:mm", "UTC") + " changed: " + fvrEdgeText(array.get(s.ledSig, i * 10 + 3), array.get(s.ledSig, i * 10 + 4), array.get(s.ledSig, i * 10 + 5), array.get(s.ledSig, i * 10 + 6), array.get(s.ledSig, i * 10 + 7), array.get(s.ledSig, i * 10 + 8), array.get(s.ledSig, i * 10 + 9)) + " -> " + fvrEdgeText(array.get(sig, j * 10 + 3), array.get(sig, j * 10 + 4), array.get(sig, j * 10 + 5), array.get(sig, j * 10 + 6), array.get(sig, j * 10 + 7), array.get(sig, j * 10 + 8), array.get(sig, j * 10 + 9)))
+    s.ledSig := sig
 
 // @function The confirmed-execution work of one slot (concept §11.8, step 5): render on a new state version, the debug
 // rows and log, then the commit of a new slot bar.
@@ -1955,6 +2095,10 @@ fvrSlotConfirmed(Slot s, Snap sn, bool fresh, array<string> dbgEvents) =>
     fvrRenderSlot(s, sn)
     if s.mode > 0 and not na(sn)
         if fresh
+            if iDebug
+                fvrCheckBar(s, sn)
+                if not na(sn.state)
+                    fvrCheckState(s, sn.state, sn.tOpen)
             if iDebug and sn.ev != 0
                 string row = fvrDbgEvent(s, sn)
                 log.info("FVR {0}", row)
@@ -1983,6 +2127,8 @@ if barstate.isconfirmed
     fvrSlotConfirmed(s2, sn2, fresh2, dbgEvents)
     fvrSlotConfirmed(s3, sn3, fresh3, dbgEvents)
     if iDebug
+        if dCount and not na(dV) and dV < FVR_V_FLOOR_TICKS * syminfo.mintick - syminfo.mintick * 1e-6
+            fvrWarn(6, s1.mode == 1 ? s1.label : "native", time, "V " + fvrPrice(dV) + " is under " + str.tostring(FVR_V_FLOOR_TICKS) + " ticks")
         if not na(vBrute)
             dbgVChecks += 1
             if vMismatch
@@ -1999,8 +2145,14 @@ if barstate.isconfirmed
 // outside TradingView.
 var table dbgTable = table.new(position.bottom_right, 1, 150, border_width = 1)
 if iDebug and barstate.islast
-    table.cell(dbgTable, 0, 0, "FVR debug | V checks: " + str.tostring(dbgVMismatches) + " of " + str.tostring(dbgVChecks) + " mismatched | native phase " + fvrPhaseName(ePhase), text_size = size.tiny, text_halign = text.align_left)
+    string inv = ""
+    int invTotal = 0
+    for i = 0 to array.size(invCounts) - 1
+        invTotal += array.get(invCounts, i)
+        inv += array.get(invCounts, i) > 0 ? " " + array.get(INV_NAMES, i) + " " + str.tostring(array.get(invCounts, i)) : ""
+    table.cell(dbgTable, 0, 0, "FVR debug | V checks: " + str.tostring(dbgVMismatches) + " of " + str.tostring(dbgVChecks) + " mismatched | invariant warnings: " + str.tostring(invTotal) + inv + " | native phase " + fvrPhaseName(ePhase), text_size = size.tiny, text_halign = text.align_left)
     array<string> rows = array.new<string>()
+    array.concat(rows, invRows)
     array.concat(rows, dbgEvents)
     for a in dbgAlerts
         array.push(rows, "ALERT " + a)

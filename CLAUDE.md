@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert) and M6 (higher timeframes, slim: early warning parked, D15) are done. Current milestone: **M7, robustness**.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M8 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert), M6 (higher timeframes, slim: early warning parked, D15) and M7 (robustness: invariant checks, T3 to T6, T9) are done. Current milestone: **M8, release**.
 
 ## Ground rules
 
@@ -45,6 +45,8 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - With two TradingView tabs open, the bridge's command line and its MCP tools can address different tabs. The command line's screenshot can show a tab that doesn't render the script's drawings; the MCP `capture_screenshot` shows the visible tab, which can still run the previously loaded version. Check the study's legend before reading a screenshot.
   - Updating a script on the chart keeps the inputs of the version before, by position. A temporary copy with changed defaults therefore needs a fresh study: remove the test study first, then add the script again from the editor (Cmd+Enter). The bridge's smart compile can click Save instead, which opens a save dialog; cancel it.
   - For T2 (a requested slot against a chart of that timeframe), set a calculation start in both temporary copies. Without it, the two charts load different history and their ranges can differ.
+  - Debug mode checks the invariants of §3.6. The debug table's first row shows the number of warnings per check, and the first 10 warnings follow as rows starting with "WARN".
+  - A symbol expression such as `GBPUSD*1000` keeps the base symbol's tick size.
   - Bar Replay can load history bars that differ by one tick from the normal chart. When a history-versus-replay comparison (T1) differs, compare the bars' OHLC first.
 
 ## Architecture
@@ -88,6 +90,12 @@ Results of the chart tests of §12.4 that need a live chart or a second chart.
 | T2 Requested equals native | Pass. GBPUSD, slot 60 on 15m against the native 60 chart, Calculation start 2026-11-01: 20 of 20 events from 2026-12-10 12:00 and 9 of 9 ledger records identical. | 2026-12-14 |
 | T7 Live alerts | Pass. GBPUSD 1m with slots 1m, 5m and 15m (K = 2 for more events), one alert on "Any alert() function call". Four alerts fired, each once, with the script's text and the "bar closed" suffix: requested ones at the arrival bar's open (0 s), the native one at the bar close. Every execution of a requested arrival bar (26 to 29 per bar) carried the same full message from the first one. The native confirmed execution ran twice per bar, with the same message, and was sent once. | 2026-12-15 |
 | Load with three slots | Pass. GBPUSD 15m with slots 15m, 1H and 4H: 375 boxes (limit 500), 3.7 s calculation time, no runtime error, 9/9/8 ledger records. | 2026-12-15 |
+| Invariants (M7) | Pass. Debug mode on GBPUSD, BTCUSDT, AAPL, ES1! and XAUUSD, charts 5m (slots 1H, 4H), 1H (4H, D) and D (W, M): 0 warnings. A copy with every check deliberately broken raised warnings for all eight checks. | 2026-12-15 |
+| T3 Live equals reload | Pass. GBPUSD 1m with slots 1m, 5m and 15m, debug on, 45 minutes live from 07:26 UTC, then a fresh reload: the 19 event and alert rows of the live window are identical, and so are the 10 ledger records except their age, one higher after the reload one bar later. | 2026-12-15 |
+| T4 Start independence | Pass. GBPUSD 15m, Calculation start 2026-03-02 and 2026-03-30 (about 1,900 bars apart): per-day hashes of all events, statuses, Core edges, n and links are identical on all 214 days from the first day both runs start IDLE (2026-04-09). | 2026-12-15 |
+| T5 Scale invariance | Pass. GBPUSD 15m against GBPUSD*1000: 221 event, alert and ledger rows identical, 656 prices exactly × 1000. The expression keeps GBPUSD's tick (0.00001), so the tick floors do not scale; they don't bind on GBPUSD. | 2026-12-15 |
+| T6 Load and budget | Pass. GBPUSD 15m, slots 15m, 1H and 4H, 30 kept, debug on, 21,712 bars: 375 boxes (limit 500), 58 plots (limit 64), 4.2 s, no error, 0 invariant warnings. | 2026-12-15 |
+| T9 Illiquid symbol | Pass. 1m, debug mode: ZO1! (tick 0.25, 11,720 bars) 115 ranges formed, 69 breakouts; PA1! (tick 0.5, 21,501 bars) 55 formed, 19 breakouts. Smallest V 4 ticks and smallest Core at forming 2 ticks on both: the floors bind and hold. | 2026-12-15 |
 
 ## Pine Script pitfalls
 
