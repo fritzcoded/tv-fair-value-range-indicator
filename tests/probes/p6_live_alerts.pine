@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P6 (concept §12.3): are joined multi-line alert() messages delivered once, at both frequencies?
 // Use: add to a 1-minute chart and create one alert with the condition "Any alert() function call".
 // Let it run for 30 minutes and compare the alert log with the bar times.

@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P1 (concept §12.3): are var scalars, var arrays and drawings rolled back on unconfirmed ticks,
 // and which barstate values do Bar Replay updates have?
 // Use: add to a chart. Watch a few live bars. Then run Bar Replay, once with bar-sized steps and once with an

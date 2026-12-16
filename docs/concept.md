@@ -14,7 +14,7 @@ This document specifies version 1 of the indicator: what it computes, in which o
 - Every threshold is a multiple of the volatility unit V or of the range unit V_r (section 1), never points, pips or percent of price. Two tick floors guard against degenerate data: V is at least 4 ticks, and a Core must be at least 2 ticks tall to form.
 - t counts bars of the slot's own timeframe. o_t, h_t, l_t and c_t are that bar's open, high, low and close.
 - The walk-through numbers (12.6) are screen pixels digitised from a screenshot. They are not prices.
-- D1 to D20 refer to the decisions at the end of this document.
+- D1 to D21 refer to the decisions at the end of this document.
 
 ## 1. Definitions
 
@@ -712,8 +712,8 @@ The status table sits at the top right and is drawn on the last bar while "Show 
 src/fair_value_range.pine         the indicator
 tests/probes/P1 .. P8             platform probes (12.3)
 tests/harness/fvr_harness.pine    engine copy, embedded cases and suites (12.2)
-tests/cases/*.md                  reference cases: description, digitised bars, expected outputs
-tests/golden/*.csv                expected event logs and suite rates; no market data
+tests/cases/gbpusd-*.md           reference cases: description, digitised bars, expected outputs
+tests/cases/calibration.md        labelled cases of 12.7: bar times, labels, results; no market data
 docs/concept.md                   this document
 ```
 
@@ -1276,7 +1276,7 @@ Full mode:
   - unlabelled alerts per labelled range
   - alerts per 100 unlabelled sideways bars
   - the suite rates of 12.5
-- Release targets:
+- Release targets, for version 1.0 (D21):
   - at least 80% on both detection shares
   - at most one unlabelled alert per labelled range
   - the sideways budget of D2
@@ -1295,7 +1295,7 @@ Full mode:
   - **Breakout:** that range breaks out on the labelled breakout bar or one bar later, in the labelled direction.
   - **Unlabelled alerts:** forming, breakout and failed-breakout alerts in the case window, other than those of the labelled range, per labelled range.
   - **Sideways budget:** breakout alerts per 100 bars inside labelled sideways stretches (D2).
-- **Settings:** the indicator runs with its defaults (Core, K = 3, M = 6). Market data stays out of the repository: a case file records symbols, timeframes, bar times and labels.
+- **Settings:** the indicator runs with its defaults (Core, K = 3, M = 6). Market data stays out of the repository: [the case file](../tests/cases/calibration.md) records symbols, timeframes, bar times and labels.
 
 **Result of the first pass.** The owner confirmed 6 of the 10 cases and rejected 4, three of them with the note that the impulse is too weak. With the defaults, no labelled range was detected within 2 bars. In five cases a range formed, but its key lay 4 to 11 bars past the labelled start, because the candidate restarts on new extremes of 0.25 V; in one case no range formed. The targets are missed, so the set grows before anything is tuned (D16).
 
@@ -1411,7 +1411,8 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 | M5 Overlap | links, bands, texts, re-entry alert | S13, S26; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
 | M6 Higher timeframes | validation, request sites with export, arrival, alerts, status table (early warning parked, D15) | P3, P8, T2, T7 |
 | M7 Robustness | invariants, profiling | T3 to T6, T9; no invariant warning on 5 symbols × 3 timeframes |
-| M8 Release | calibration, README | 12.7 targets met; README covers inputs, alerts, usage and status |
+| M8 Beta release | calibration (12.7), README, case file of the labelled cases | T8 and the reference day pass; the measured rates are published in the README, also where they miss the targets of 12.7 (D21); README covers inputs, alerts, usage, status and known limits |
+| M9 Version 1.0 | more labelled cases from real use, with sideways stretches | 12.7 targets met, including the sideways budget (D2) |
 
 ## 14. Risks and open questions
 
@@ -1419,7 +1420,7 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 
 | Risk | Mitigation |
 |---|---|
-| Calibration rests on one digitised chart | 20 to 30 labelled cases before release; only K and M are inputs |
+| Calibration rests on few cases: one digitised chart and 18 labelled cases, most of which were also used to find the rule changes of M8 | the first release is a beta that names its measured rates (D21); 20 to 30 labelled cases with sideways stretches before version 1.0; only K and M are inputs |
 | Narrow margins: only M = 6 keeps all alert bars; #63 joins by 0.07 V; edges hold only for coverage shares 0.20 to 0.25 | track in calibration; do not expose as inputs |
 | The real V (about 102 px) is near the top of the robust Core span of 30 to 105 px (0.45 to 1.57 × 67); Full holds only to 74 px | Core is the default; check the reference at the real V on the real chart in every milestone from M2 on |
 | Full mode reacts late at a higher V | Core is the default; documented |
@@ -1433,7 +1434,7 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 
 ### 14.2 Open questions for the project owner
 
-The decisions D1 to D20 and their status are listed under "Decisions" at the end of this document.
+The decisions D1 to D21 and their status are listed under "Decisions" at the end of this document.
 
 ## Changes from review
 
@@ -1509,12 +1510,14 @@ The calibration on labelled charts (12.7) led to two rule changes:
 
 Not adopted: K = 3.3 (H2 in 12.7), and a lower K (12.7, "What follows a breakout").
 
+The first release is a beta (D21). The release targets and the sideways measurement move to milestone M9.
+
 ## Decisions
 
 Status as of 2026-12-16. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
 
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
-2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12.
+2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12. The measurement on the labelled charts follows after the beta (D21).
 3. **D3 Drift policy.** Adopted: the density floor only, with the migration flag. Alternatives for calibration: a Core height cap in V_r, or ending a range after 2M bars of migration.
 4. **D4 Candidates drawn by default.** Adopted: on, faint and without alerts; cancelled candidates vanish.
 5. **D5 Quiet endings.** Adopted: no alert, marker only.
@@ -1527,7 +1530,7 @@ Status as of 2026-12-16. "Adopted" means the recommended default is in force and
     - The bar times are recorded in the reference case file (11.1), and more than 120 bars before #1 are available on the chart.
     - The real V is about 102 px. The harness keeps V fixed at 67 px.
     - Since M3a the lower zone is a range on the real chart. It breaks out at #7 (at #8 before the two-bar clause, D20), not at #6, so 12.6.10 stays illustrative (reference case file).
-11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before M8.
+11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before version 1.0 (D21). 18 cases are confirmed so far, without sideways stretches.
 12. **D12 Quiet continuation.** Adopted after the owner's review of M3: a range that ends LEFT on the side of its impulse keeps the cycle alive (4.4). It closes a detection gap on the real chart and raises the suite rates slightly: breakouts from 0.47 to 0.48 (N2) and from 0.58 to 0.61 (N3) per 100 bars, failed breakouts from 0.18 to 0.19 (N2). The new rates became the ceilings of 12.5. D18 and D20 later added exceptions.
 13. **D13 Taps.** Adopted after the owner's review of M3:
     - Taps are counted per side and shown; the number of taps for a mature range is an input (default 3 per side).
@@ -1540,3 +1543,4 @@ Status as of 2026-12-16. "Adopted" means the recommended default is in force and
 18. **D18 Candidate restart at 0.75 V.** Decided by the owner after the second pass (2026-12-15): the restart threshold is adopted, K stays at 3.0. The N3 breakouts may rise from 0.61 to 0.64 per 100 bars in Core mode and from 0.62 to 0.64 in Taps mode, as an exception to D12. No FAILED rate rises.
 19. **D19 Third pass with one hypothesis.** Decided by the owner (2026-12-15): 14 new cases are labelled, and the two-bar breakout clause H3 is judged on them by criteria set in advance (12.7). If H3 is adopted, the suite rates may rise to its trial values, as an exception to D12.
 20. **D20 Two-bar breakout.** Decided by the owner after the third pass (2026-12-16): the two-bar clause is adopted (4.1). The owner accepts that the range in the lower zone of the reference case now breaks out one bar earlier. The suite rates rise to the trial values of 12.7.
+21. **D21 Beta before the targets are met.** Decided by the owner (2026-12-16): the first release is a beta, although the targets of 12.7 are missed. Its version is 0.9.0. More rules tuned on the same 18 cases would fit those cases, not the market. The README names the measured rates. The targets apply to version 1.0. Labelled sideways stretches (D2) and more cases follow after the beta, from real use.

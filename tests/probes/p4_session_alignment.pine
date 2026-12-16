@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P4 (concept §12.3): do D and W bars end on chart-bar boundaries?
 // Use: add to a 15m and a 1H chart of a forex pair, an exchange-session market (an index or a stock) and a crypto pair.
 // Pass: 0 D and W mismatches on each chart. Read the result table (bottom left).

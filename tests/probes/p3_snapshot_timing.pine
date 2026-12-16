@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P3 (concept §12.3): on which chart bar do requested 60, 240 and D fields change, compared with timeframe.change()?
 // Use: add to a 15m chart. Check history, Bar Replay and a live session. Read the markers and the result table (bottom left).
 // For a quick live check, set the timeframes to 5, 15 and 60 on a 1-minute chart.
