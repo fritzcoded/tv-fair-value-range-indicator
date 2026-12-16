@@ -30,7 +30,8 @@ Distances are measured in units of the median true range of the last 100 bars. I
 [*]Solid box: a range that is forming. Dashed and frozen: a breakout that is not confirmed yet.
 [*]Thin boxes extended to the right: past ranges. Solid border: price has not come back yet. Dashed: price has closed inside again. Dotted: price has closed beyond both sides, and the box ends there. By default the script keeps 10 past ranges per timeframe and removes a range after 500 bars without trading in it.
 [*]Markers: diamond = range formed, triangle = breakout, x = failed breakout, circle = quiet end, flag = first return into a past range, small dot = tap.
-[*]Alerts: create one alert with the condition "Any alert() function call". It covers range forming, breakout and failed breakout. Alerts for mature ranges and for a return into a past range can be switched on in the settings. After you change an input, delete the alert and create it again.
+[*]Alerts: create one alert with the condition "Any alert() function call". It covers new ranges, breakouts and failed breakouts. Each message starts with the market, the event and its direction, and says whether the breakout goes with or against the impulse. Alerts for mature ranges and for a return into a past range can be switched on in the settings. After you change an input, delete the alert and create it again.
+[*]Only ranges with at least 12 bars send alerts. Shorter ranges are drawn but stay silent. The number is an input.
 [*]Higher timeframes: switch on Timeframe 2 or 3. They must be higher than the chart's timeframe.
 [*]For fewer and stronger ranges, raise "Impulse size (K)" in small steps.
 [/list]
@@ -40,17 +41,17 @@ Distances are measured in units of the median true range of the last 100 bars. I
 Every decision is made on a closed bar and is not changed later. Two things to know:
 
 [list]
-[*]A range is recognised on its sixth bar at the earliest, but its box starts at its first bar. The diamond shows the bar on which it was recognised.
+[*]A range is recognised on its sixth bar at the earliest, but its box starts at its first bar. The diamond shows the bar on which it was recognised. The alert for a new range comes on its twelfth bar.
 [*]Higher timeframes use closed bars only. Their ranges and alerts appear on the first chart bar after the higher bar has closed.
 [/list]
 
 [b]Limitations[/b]
 
-This is an early version (0.9.0). I checked it with the default inputs on 18 charts on which the range had been marked or confirmed by hand: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day.
+This is an early version (0.9.1). I checked it with the default inputs on 18 charts on which the range had been marked or confirmed by hand: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day.
 
 [list]
-[*]It found 14 of the 18 ranges with a start within two bars of the marked start. It signalled 8 of the 15 marked breakouts on the marked bar or the bar after. Around each marked range it sent 1.6 extra alerts on average. The sample is small, and most of these charts were also used to improve the rules, so expect weaker results on other charts.
-[*]On 20 other charts, 1,172 of 5,673 breakouts failed, about one in five.
+[*]It found 14 of the 18 ranges with a start within two bars of the marked start. It signalled 8 of the 15 marked breakouts on the marked bar or the bar after. Around each marked range it sent 1.2 extra alerts on average. The sample is small, and most of these charts were also used to improve the rules, so expect weaker results on other charts.
+[*]On 20 other charts, 1,172 of 5,673 breakouts failed, about one in five. This count includes short ranges, which no longer send alerts. In a separate count on 125 charts, 54 of 342 breakouts from ranges with at least 12 bars failed (16%), and 44 of 194 from shorter ones (23%).
 [*]A breakout alert is not a forecast. I followed 10,367 breakouts on 31 charts (15m and 1H). Price reached targets in the breakout direction about as often as a random walk would.
 [*]In choppy markets the script can send alerts where you would see no range.
 [*]Use standard candles or bars. Heikin Ashi, Renko and other non-standard charts are not supported.

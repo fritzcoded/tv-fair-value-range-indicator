@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M9 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert), M6 (higher timeframes, slim: early warning parked, D15), M7 (robustness: invariant checks, T3 to T6, T9) and M8 (calibration and the beta release v0.9.0, D21) are done. Current milestone: **M9, version 1.0**. The beta misses the targets of §12.7, and the README names the measured rates. Version 1.0 needs more labelled cases from real use and labelled sideways stretches.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M9 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert), M6 (higher timeframes, slim: early warning parked, D15), M7 (robustness: invariant checks, T3 to T6, T9) and M8 (calibration and the beta release v0.9.0, D21) are done. Version 0.9.1 adds a minimum length for alerts and new message texts (D22); the engine is the same as in 0.9.0. Current milestone: **M9, version 1.0**. The beta misses the targets of §12.7, and the README names the measured rates. Version 1.0 needs more labelled cases from real use and labelled sideways stretches.
 
 ## Ground rules
 
@@ -49,6 +49,9 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - With two TradingView tabs open, the bridge's command line and its MCP tools can address different tabs. The command line's screenshot can show a tab that doesn't render the script's drawings; the MCP `capture_screenshot` shows the visible tab, which can still run the previously loaded version. Check the study's legend before reading a screenshot.
   - Updating a script on the chart keeps the inputs of the version before, by position. A temporary copy with changed defaults therefore needs a fresh study: remove the test study first, then add the script again from the editor (Cmd+Enter). The bridge's smart compile can click Save instead, which opens a save dialog; cancel it.
   - For T2 (a requested slot against a chart of that timeframe), set a calculation start in both temporary copies. Without it, the two charts load different history and their ranges can differ.
+  - `pine new` only replaces the text in the open editor; the script that was open stays open. For a new script, use the editor's menu (title, "Create new", "Indicator") and check that the title has changed before you write anything.
+  - A study keeps its saved inputs by position. Declare a new input last, and give it the `group` in which it should appear.
+  - In a background tab TradingView doesn't redraw the legend. The study list and the tables are still correct.
   - Debug mode checks the invariants of §3.6. The debug table's first row shows the number of warnings per check, and the first 10 warnings follow as rows starting with "WARN".
   - A symbol expression such as `GBPUSD*1000` keeps the base symbol's tick size.
   - Bar Replay can load history bars that differ by one tick from the normal chart. When a history-versus-replay comparison (T1) differs, compare the bars' OHLC first.
@@ -106,6 +109,7 @@ Results of the chart tests of §12.4 that need a live chart or a second chart.
 | Reference day with the two-bar breakout (M8) | Pass. GBPUSD 15m at the real V: from 2026-12-10 22:15 on, only the breakout of the lower zone differs (Core mode 07:15 instead of 07:30 UTC, accepted by the owner). Taps mode is unchanged there. 0 invariant warnings in both modes. | 2026-12-16 |
 | Failure rate of two-bar breakouts (M8) | Pass. 20 charts not used before, 421,811 bars: 89 of 800 two-bar breakouts end FAILED (11%), against 884 of 4,043 strong-bar breakouts (22%). | 2026-12-16 |
 | Labelled cases with 0.9.0 (M8) | Targets missed (D21). The 18 cases of [tests/cases/calibration.md](tests/cases/calibration.md), default inputs: 14 of 18 ranges and 8 of 15 breakouts found, 29 extra alerts. 0 invariant warnings on all 18 charts. | 2026-12-16 |
+| Alert texts and 12-bar rule (0.9.1) | Pass. GBPUSD 15m with slots 15m, 1H and 4H, all alerts on. With the minimum at 4 bars, all 204 messages match those of 0.9.0 field by field. With 12 bars, the 105 breakout, failed, mature and former-range messages are exactly the expected ones. Default inputs against a throwaway model on 8,200 bars: 115 of 116 new-range and breakout messages identical; the last one differs because of a rounding tie in the model (0.75 V), and 0.9.0 forms that range on the same bar as 0.9.1. 0 invariant warnings. Not tested: a live alert with the new texts. | 2026-12-16 |
 
 ## Pine Script pitfalls
 

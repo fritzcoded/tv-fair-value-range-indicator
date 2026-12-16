@@ -31,37 +31,39 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 
 In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown.
 
-## Results of version 0.9.0
+## Results of version 0.9.1
 
-Measured on 2026-12-16 with the default inputs (Core, K = 3, M = 6) on the full chart history. The definitions are in §12.7:
+Default inputs (Core, K = 3, M = 6, alerts from 12 bars on). The definitions are in §12.7:
 
 - **Range found:** a range forms whose first bar lies within two bars of the labelled first bar.
-- **Breakout found:** that range breaks out in the labelled direction on the labelled bar or the bar after.
-- **Extra alerts:** all other forming, breakout and failed-breakout alerts from 25 bars before the impulse to 20 bars after the breakout, or after the range if it has no breakout.
+- **Breakout found:** that range breaks out in the labelled direction on the labelled bar or the bar after, and the alert is sent.
+- **Extra alerts:** all other new-range, breakout and failed-breakout alerts from 25 bars before the impulse to 20 bars after the breakout, or after the range if it has no breakout.
 
-| # | Chart | Range found | Breakout found | Extra alerts | Note |
-|---|---|---|---|---|---|
-| 1 | OANDA:EURUSD 1H | yes | yes | 2 |  |
-| 2 | OANDA:USDJPY 15m | yes | yes | 0 |  |
-| 3 | OANDA:XAUUSD 15m | no | no | 2 | the range starts 4 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
-| 4 | NYMEX:CL1! 1D | yes | no | 0 | the breakout bar is too weak; the range goes on |
-| 5 | BINANCE:BTCUSDT 4H | yes | no | 3 | the labelled range is wider than the Core; the range ends quietly two bars before the label |
-| 6 | BINANCE:ETHUSDT 5m | no | - | 2 | no range forms after the impulse |
-| 7 | OANDA:AUDUSD 5m | yes | yes | 2 |  |
-| 8 | COMEX:SI1! 1H | no | no | 4 | the range starts 3 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
-| 9 | NASDAQ:MSFT 4H | yes | yes | 0 |  |
-| 10 | CME_MINI:ES1! 15m | yes | yes | 1 |  |
-| 11 | BINANCE:BTCUSDT 1D | yes | no | 3 | the labelled range is wider than the Core; the breakout alert comes much too early |
-| 12 | NASDAQ:NVDA 5m | no | no | 2 | no range: the pause gives back 51% of the impulse, the limit is 50% |
-| 13 | CME_MINI:NQ1! 1H | yes | yes | 0 |  |
-| 14 | OANDA:EURJPY 4H | yes | yes | 3 |  |
-| 15 | OANDA:GBPUSD 1H | yes | - | 2 |  |
-| 16 | BINANCE:ETHUSDT 1D | yes | - | 2 |  |
-| 17 | OANDA:GBPUSD 5m | yes | yes | 0 |  |
-| 18 | BINANCE:ETHUSDT 1H | yes | no | 1 | the breakout alert comes 6 bars late |
+The events were measured in TradingView on 2026-12-16 with version 0.9.0, on the full chart history. Version 0.9.1 has the same engine and only filters the alerts (D22), so its alerts were derived from these events. The bar on which a range reaches 12 bars comes from a throwaway model of the engine.
 
-| Total | Result | Target for version 1.0 |
-|---|---|---|
-| Ranges found | 14 of 18 (78%) | at least 80% |
-| Breakouts found | 8 of 15 (53%) | at least 80% |
-| Extra alerts per case | 1.6 (29 in total) | at most 1 |
+| # | Chart | Range found | Breakout found | Extra alerts, 0.9.0 | Extra alerts, 0.9.1 | Note |
+|---|---|---|---|---|---|---|
+| 1 | OANDA:EURUSD 1H | yes | yes | 2 | 2 |  |
+| 2 | OANDA:USDJPY 15m | yes | yes | 0 | 0 |  |
+| 3 | OANDA:XAUUSD 15m | no | no | 2 | 2 | the range starts 4 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
+| 4 | NYMEX:CL1! 1D | yes | no | 0 | 0 | the breakout bar is too weak; the range goes on |
+| 5 | BINANCE:BTCUSDT 4H | yes | no | 3 | 1 | the labelled range is wider than the Core; the range ends quietly two bars before the label |
+| 6 | BINANCE:ETHUSDT 5m | no | - | 2 | 2 | no range forms after the impulse |
+| 7 | OANDA:AUDUSD 5m | yes | yes | 2 | 2 |  |
+| 8 | COMEX:SI1! 1H | no | no | 4 | 3 | the range starts 3 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
+| 9 | NASDAQ:MSFT 4H | yes | yes | 0 | 0 |  |
+| 10 | CME_MINI:ES1! 15m | yes | yes | 1 | 0 |  |
+| 11 | BINANCE:BTCUSDT 1D | yes | no | 3 | 3 | the labelled range is wider than the Core; the breakout alert comes much too early |
+| 12 | NASDAQ:NVDA 5m | no | no | 2 | 2 | no range: the pause gives back 51% of the impulse, the limit is 50% |
+| 13 | CME_MINI:NQ1! 1H | yes | yes | 0 | 0 |  |
+| 14 | OANDA:EURJPY 4H | yes | yes | 3 | 0 |  |
+| 15 | OANDA:GBPUSD 1H | yes | - | 2 | 2 |  |
+| 16 | BINANCE:ETHUSDT 1D | yes | - | 2 | 2 |  |
+| 17 | OANDA:GBPUSD 5m | yes | yes | 0 | 0 |  |
+| 18 | BINANCE:ETHUSDT 1H | yes | no | 1 | 1 | the breakout alert comes 6 bars late |
+
+| Total | 0.9.0 | 0.9.1 | Target for version 1.0 |
+|---|---|---|---|
+| Ranges found | 14 of 18 (78%) | 14 of 18 (78%) | at least 80% |
+| Breakouts found | 8 of 15 (53%) | 8 of 15 (53%) | at least 80% |
+| Extra alerts per case | 1.6 (29 in total) | 1.2 (22 in total) | at most 1 |

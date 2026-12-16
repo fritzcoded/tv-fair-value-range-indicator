@@ -2,7 +2,7 @@
 
 A TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** beta, version 0.9.0. All planned features are in place, but the indicator still misses some ranges and many breakouts. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** beta, version 0.9.1. All planned features are in place, but the indicator still misses some ranges and many breakouts. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms, breaks out or fails to break out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -25,22 +25,25 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 
 ## Alerts
 
-One TradingView alert with the condition "Any alert() function call" covers every alert type. Each message names the symbol, the timeframe, the range edges and the close. `taps 3/2` means three taps at the top and two at the bottom. Times are in the exchange's time zone. Alerts are sent when the bar closes. Examples (illustrative values):
+One TradingView alert with the condition "Any alert() function call" covers every alert type. Alerts are sent when the bar closes.
 
-- **Range forming:** a new range has formed after an impulse. If it forms inside an older range, the message names that range and how much of the smaller range lies in the overlap.
-  `FVR | EURUSD 15m | RANGE FORMING after UP impulse | Core 1.10250 - 1.10380 | since 2026-03-02 04:00 (6 bars) | taps 2/1`
-  `FVR | EURUSD 15m | RANGE FORMING after DOWN impulse | Core 1.10240 - 1.10330 | since 2026-03-04 09:00 (6 bars) | taps 1/1 | overlaps 15m range from 2026-03-02 04:00 (70%)`
-- **Breakout:** price closes outside a range with a strong move. The message says what decided it: one strong bar, two bars that only together make a strong move (`two bars`), or an impulse. It also says whether the move continues the impulse that built the range or reverses it. The alert reports a breakout; it does not predict how far price will go.
-  `FVR | EURUSD 15m | BREAKOUT DOWN (strong bar, reversal) | from Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2`
+**Only ranges with at least 12 bars send alerts.** Shorter ranges are still drawn, with their markers. You can change the number with the input "Minimum range bars for alerts".
+
+Each message starts with the market, the timeframe and what happened. Then come the length of the range in bars, its edges and the closing price. `taps 3/2` means three taps at the top and two at the bottom. Examples (illustrative values):
+
+- **New range:** a range after an impulse has reached 12 bars. If it forms inside an older range, the message says how much of the smaller range lies in the overlap.
+  `EURUSD 15m: NEW RANGE after an UP impulse | 12 bars | Core 1.10250 - 1.10380 | taps 2/1`
+  `EURUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | Core 1.10240 - 1.10330 | taps 1/1 | overlaps a former range (70%)`
+- **Breakout:** price closes outside a range with a strong move. "With the impulse" means that price goes on in the direction of the impulse that built the range, "against the impulse" means that it turns back. The last part says what decided the breakout: one strong bar, two bars that only together make a strong move, or a new impulse. The alert reports a breakout; it does not predict how far price will go.
+  `EURUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2 | strong bar`
 - **Failed breakout:** price closes back inside the range within three bars of a breakout.
+  `EURUSD 15m: BREAKOUT DOWN FAILED, price is back inside | Core 1.10250 - 1.10370 | close 1.10290`
 - **Range mature** (optional, off by default): a range has reached the chosen number of taps on each side.
-  `FVR | EURUSD 15m | RANGE MATURE | Core 1.10250 - 1.10370 | taps 3/3`
+  `EURUSD 15m: RANGE MATURE | 24 bars | Core 1.10250 - 1.10370 | taps 3/3`
 - **Price in former range** (optional, off by default): price closes inside a past range for the first time since that range ended. Such a range is where price often stops and trades sideways again.
-  `FVR | EURUSD 15m | PRICE IN FORMER RANGE | Core 1.10250 - 1.10370 | range from 2026-03-02 04:00 to 2026-03-02 09:15 | close 1.10300 | taps 3/2`
+  `EURUSD 15m: PRICE IN FORMER RANGE | Core 1.10250 - 1.10370 | range of 21 bars, ended 5 hours ago | close 1.10300 | taps 3/2`
 
-**Higher timeframes:** every timeframe that is switched on sends the same alerts. A higher timeframe's alert arrives at the start of the first chart bar after its own bar has closed, and ends with the time that bar closed:
-`FVR | EURUSD 1H | BREAKOUT UP (impulse, reversal) | from Core 1.10250 - 1.10370 | close 1.10420 | taps 2/2 | 1H bar closed 10:00`
-If several timeframes have an event at the same moment, they come in one alert, one line each.
+**Higher timeframes:** every timeframe that is switched on sends the same alerts, with its own name, such as `EURUSD 1H: BREAKOUT UP`. A higher timeframe's alert arrives at the start of the first chart bar after its own bar has closed. If several timeframes have an event at the same moment, they come in one alert, one line each.
 
 A range can also end quietly, without an alert: price leaves it slowly, the range thins out, or it gets too old. A small circle marks that bar.
 
@@ -83,6 +86,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Relevance horizon (bars) | 500 | A past range disappears after this many bars of its own timeframe without price trading in it. |
 | Alert: range forming / breakout | on / on | Which alerts are sent. The breakout alert includes failed breakouts. |
 | Alert: price in former range | off | Sends an alert when price first closes inside a past range that it had not come back to since the range ended. |
+| Minimum range bars for alerts | 12 | A range sends alerts only once it has this many bars. Shorter ranges are drawn, but stay silent. |
 | Show candidates | on | Draws the dotted candidate outline. |
 | Second boundary | None | Also outlines another pair of edges (Core, Taps or Full) of the current range and of past ranges. |
 | Show status table | on | Shows the status table at the top right. |
@@ -93,7 +97,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Calculation start | off | Ignores bars before this time, so charts with different loaded history show the same ranges. |
 | Debug mode | off | Shows the internal values in the Data Window, an event table and Pine Logs, and checks the indicator's internal rules. A broken rule appears as a warning in the table. |
 
-**Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. If you see ranges that are too short, raise "Minimum range bars (M)".
+**Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. To get alerts for shorter ranges too, lower "Minimum range bars for alerts"; 6 means every range. If you don't want to see short ranges on the chart at all, raise "Minimum range bars (M)".
 
 ## Known limits
 
@@ -103,13 +107,14 @@ The rules were checked on 18 charts on which a person had marked the range or co
 |---|---|---|
 | Ranges found, starting within two bars of the marked start | 14 of 18 (78%) | at least 80% |
 | Breakouts signalled on the marked bar or the bar after | 8 of 15 (53%) | at least 80% |
-| Extra alerts around the marked range | 1.6 per chart | at most 1 |
+| Extra alerts around the marked range | 1.2 per chart | at most 1 |
 
 - **Small sample:** 18 charts are few, and most of them were also used to improve the rules. Expect weaker results on other charts. The charts and results are listed in [tests/cases/calibration.md](tests/cases/calibration.md).
+- **12-bar rule:** the minimum length for alerts comes from one day of live alerts on 13 markets. It kept all 8 alerts of the ranges judged as good and 2 of the 17 alerts of the others. One day is little evidence. The verdicts are listed in [tests/cases/live-2026-12-16.md](tests/cases/live-2026-12-16.md).
 - **Missed breakouts:** the typical reasons are a range that is found a few bars late or not at all, a Core that is narrower than the range you would draw by hand, and a breakout bar that is too weak. If the Core is too narrow for you, try the boundaries Taps or Full.
-- **Failed breakouts:** on 20 other charts, about one breakout in five closed back inside the range within three bars (1,172 of 5,673).
+- **Failed breakouts:** on 20 other charts, about one breakout in five closed back inside the range within three bars (1,172 of 5,673). This count includes short ranges, which no longer send alerts. In a separate count on 125 charts, 16% of the breakouts from ranges with at least 12 bars failed (54 of 342), and 23% from shorter ones (44 of 194).
 - **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts). Use the alert as a hint to look at the chart, not as a trade signal.
-- **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it sends 1.4 to 1.7 alerts per 100 bars. On real charts this is not measured yet.
+- **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it sends 1.0 to 1.5 alerts per 100 bars. On real charts this is not measured yet.
 - **Chart types:** only standard candles and bars work, not Heikin Ashi, Renko or similar types.
 
 Feedback from real use helps to reach version 1.0. Open a GitHub issue with the symbol, the timeframe, the time of the range and what you expected.
