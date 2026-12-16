@@ -465,7 +465,7 @@ N gets at most 2 links, largest ov first. ov is recomputed every bar, and a link
 - One band per link, over the current I, runs from N's start to N's right edge: N's colour, fill 55, dotted 2 px. It follows N while N is FORMING, is hidden while I is empty, and freezes when N ends. A frozen band ends at N's last joined bar and is drawn while O is still in the ledger.
 - Its text is `overlaps {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`.
 - O's border is 2 px wide while N forms.
-- N's text gains `in old value`. N's forming alert names the link with the larger ov, for requested slots too (per-bar fields 21 and 22).
+- N's text gains `in old value`. N's range forming alert names the link with the larger ov, for requested slots too (per-bar fields 21 and 22).
 - Ranges are never merged, so each keeps its own edges and history. A new range in old value usually sits close to the old one, with edges a little shifted, because the market's fair value has moved since then. The link shows that this zone has held price before.
 
 ## 7. Multi-timeframe architecture
@@ -575,6 +575,13 @@ Only `alert()` is used, because only it can carry the timeframe, edges and close
 | REENTRY | Alert: price in former range | yes, off by default | flag |
 | all other events | none | no | Data Window and log in debug mode |
 
+**Minimum range bars for alerts (D22).** A range sends alerts only once it has at least N_alert joined bars (n, default 12). This is a chart-side filter: the engine, the boxes and the markers do not change.
+- **Range forming:** sent on the first bar on which the range is FORMING with n >= N_alert. That is the FORMING bar itself if the range forms with enough bars, otherwise a later one.
+- **Breakout:** sent if n >= N_alert on the breakout bar. A breakout bar never joins, so this is the length of the range before it.
+- **Failed breakout:** sent if the breakout's range had n >= N_alert. The failed bar can join the range, so the comparison uses the bar before it.
+- **Range mature:** sent on the first bar on which the range is mature and n >= N_alert.
+- **Price in former range:** sent for former ranges with n >= N_alert.
+
 With "Breakout alerts: mature ranges only", the BREAKOUT and FAILED alerts of a range that was not mature at its breakout are not sent. The markers stay.
 
 ### 8.3 Timing and frequency
@@ -588,23 +595,27 @@ Requested events are sent with `alert.freq_once_per_bar`, on the first execution
 ### 8.4 Message format
 
 ```
-FVR | {ticker} {tf} | {body}[ | {tf} bar closed {HH:mm}]           (suffix for requested slots)
-RANGE FORMING after {UP|DOWN} impulse | {Core|Taps|Full} {B} - {T} | since {start} ({n} bars)[ | taps {top}/{bottom}][ | overlaps {tf} range from {start} ({ov}%)]
-RANGE MATURE | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
-BREAKOUT {UP|DOWN} ({strong bar|impulse|two bars}, {continuation|reversal}) | from {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}]
-BREAKOUT {UP|DOWN} FAILED | back inside {Core|Taps|Full} {B} - {T} | close {c}
-PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range from {start} to {end} | close {c}[ | taps {top}/{bottom}]
+{ticker} {tf}: {body}
+NEW RANGE after {an UP|a DOWN} impulse | {n} bars | {Core|Taps|Full} {B} - {T}[ | taps {top}/{bottom}][ | overlaps a former range ({ov}%)]
+RANGE MATURE | {n} bars | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
+BREAKOUT {UP|DOWN}, {with|against} the impulse | range of {n} bars | {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}] | {strong bar|two bars|impulse}
+BREAKOUT {UP|DOWN} FAILED, price is back inside | {Core|Taps|Full} {B} - {T} | close {c}
+PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range of {n} bars, ended {age} ago | close {c}[ | taps {top}/{bottom}]
 EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open      (parked, 7.5)
 ```
 
-The `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts. In PRICE IN FORMER RANGE, {end} is the close time of the range's last joined bar; one line is sent per range entered on the bar.
+- **Order (D22):** a phone shows only the start of a message, so the market, the event and its direction come first.
+- **With or against the impulse:** "with" means boDir = rDir (a continuation), "against" means a reversal.
+- **No clock times (D22):** Pine knows the exchange's time zone, not the reader's, and a wrong-looking time is worse than none. Lengths are given in bars. {age} is the time from the close of the range's last joined bar to the close of the alert's bar, in minutes below 2 hours, in hours below 2 days, otherwise in days.
+- **Taps:** the `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts.
+- **Former ranges:** one line is sent per range entered on the bar.
 
-ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Times use `yyyy-MM-dd HH:mm` in `syminfo.timezone`. Reference examples (pixels):
+ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Reference examples (pixels, at #25, #30 and #59):
 
 ```
-FVR | GBPUSD 15m | RANGE FORMING after UP impulse | Core 873 - 1009 | since {open of #14} (6 bars) | taps 2/1
-FVR | GBPUSD 15m | BREAKOUT DOWN (strong bar, reversal) | from Core 873 - 1000 | close 842 | taps 3/2
-FVR | GBPUSD 15m | RANGE FORMING after DOWN impulse | Core 152 - 232 | since {open of #48} (6 bars) | taps 2/1
+GBPUSD 15m: NEW RANGE after an UP impulse | 12 bars | Core 873 - 1009 | taps 2/2
+GBPUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | Core 873 - 1000 | close 842 | taps 3/2 | strong bar
+GBPUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | Core 154 - 324 | taps 2/1
 ```
 
 ## 9. Inputs
@@ -618,6 +629,7 @@ FVR | GBPUSD 15m | RANGE FORMING after DOWN impulse | Core 152 - 232 | since {op
 | Ranges kept per timeframe | int 1 to 30 | 10 | N_keep |
 | Relevance horizon (bars) | int 50 to 5000 | 500 | expiry age |
 | Alert: range forming / breakout / price in former range | bool | on / on / off | alert classes; the early-warning alert is parked (7.5) |
+| Minimum range bars for alerts | int 4 to 300 | 12 | N_alert: shorter ranges send no alert (8.2, D22) |
 | Show status table | bool | on | the status table (10.3) |
 | Show taps | bool | on | tap counts in the box text and the alerts, and a small dot on each tap bar |
 | Taps for a mature range | int 1 to 10 | 3 | taps needed on each side (1.1) |
@@ -714,6 +726,7 @@ tests/probes/P1 .. P8             platform probes (12.3)
 tests/harness/fvr_harness.pine    engine copy, embedded cases and suites (12.2)
 tests/cases/gbpusd-*.md           reference cases: description, digitised bars, expected outputs
 tests/cases/calibration.md        labelled cases of 12.7: bar times, labels, results; no market data
+tests/cases/live-2026-12-16.md    the owner's verdicts on the first day of live alerts (12.7, D22); no market data
 docs/concept.md                   this document
 docs/tradingview-description.txt  text for publishing the script on TradingView
 ```
@@ -1014,6 +1027,14 @@ Three rule changes have moved the Core rates of N2 and N3 so far. N1 is the same
 | restart at 0.75 V (D18) | 0.62 / 0.46 / 0.16 / 0.24 / 1.23 | 0.83 / 0.64 / 0.12 / 0.28 / 1.60 |
 | two-bar breakout (D20), in force | 0.63 / 0.57 / 0.16 / 0.17 / 1.36 | 0.82 / 0.72 / 0.12 / 0.19 / 1.67 |
 
+The suites count engine events, so the minimum length for alerts (8.2, D22) doesn't change the tables above. With it, the script sends fewer alerts (N_alert = 12, per 100 bars, measured with a throwaway model that reproduces the tables above exactly):
+
+| Suite | NEW RANGE | BREAKOUT | FAILED | all alerts, Core | all alerts, Taps |
+|---|---|---|---|---|---|
+| N1 | 0.33 | 0.57 | 0.57 | 1.47 | 0.82 |
+| N2 | 0.44 | 0.46 | 0.14 | 1.04 | 0.97 |
+| N3 | 0.53 | 0.46 | 0.08 | 1.07 | 1.13 |
+
 Without the restriction to the side of rDir, the quiet continuation would have brought N3 to 0.64 breakouts and 0.16 failed breakouts. The 0.75 V restart forms more ranges and fails fewer breakouts. The ratio of breakouts to formed ranges falls from about 0.9 to 0.75 (N2) and from about 0.85 to 0.77 (N3). The two-bar clause turns about a third of the quiet LEFT endings into breakouts, and raises that ratio to 0.90 (N2) and 0.88 (N3).
 
 Breakout alerts per 100 bars by variant (N1 / N2 / N3), measured before the quiet continuation:
@@ -1087,7 +1108,7 @@ X = 1042, O = 264.
 | #18 | 993 | 5 | 0.13 | 75.6 | 6% | 2 | |
 | #19 | 956 | 6 | 0.01 | 84.0 | 11% | 2 | FORMING r1: Core 873 to 1009, Full 771 to 1107 |
 
-Output at #19: the faint candidate outline of #14 to #18 becomes a solid box over 873 to 1009, with a diamond and the first alert of 8.4.
+Output at #19: the faint candidate outline of #14 to #18 becomes a solid box over 873 to 1009, with a diamond. The first alert of 8.4 follows at #25, when the range has 12 bars (8.2).
 
 #### 12.6.3 Live update of r1 (#20 to #29)
 
@@ -1176,12 +1197,12 @@ Bit 16 is set from #59, so the text reads `15m forming, 18 bars, migrating up`. 
 | r1 | BROKEN, UNTESTED, age 35 (last acceptance event #30, the breakout bar); Core 873 to 1000; Taps 873 to 1009; taps 3/2; only the down side seen; extended right. Full mode: age 33 (breakout #32), taps 3/3 |
 | r2 | FORMING, n = 18, Core 154 to 361, Full 134 to 397, Taps 152 to 361, taps 2/1, migrating up |
 | Candidate outlines | shown while candidates existed (#12, #14-#18, #38-#42, #44-#46, #48-#52); none at #65 |
-| Markers and alerts | diamond #19, triangle down #30, diamond #53; three alerts |
+| Markers and alerts | diamond #19, triangle down #30, diamond #53; alerts #25, #30 and #59, with the 12-bar rule (8.2; #19, #30 and #53 without it) |
 | Events | #7 IMPULSE, #12 CANDIDATE, #13 RESTART, #14 CANDIDATE, #19 FORMING, #30 BREAKOUT_DOWN, #32 IMPULSE, #33 CONFIRMED, #38 CANDIDATE, #43 RESTART, #44 CANDIDATE, #47 RESTART, #48 CANDIDATE, #53 FORMING |
 
 #### 12.6.9 Full mode
 
-- #19: FORMING; the alert names Full 771 - 1107.
+- #19: FORMING, Full 771 to 1107.
 - #30 (842) and #31 (841) join, because they lie inside Full and above zLo (786.75, then 786.00 with V_r 69.6). n becomes 18.
 - #32: BREAKOUT_DOWN by impulse. N = 3 from #29 is 257 px = 3.72 V_r, ER 1.00. The close is 0.41 V_r below 771. The bar moves 1.42 V_r, below both 1.5 V_r and rec = 158 px. The slot enters IMPULSE directly. r1 freezes with Full 771 to 1107, n = 18 and vR 69.0, and O = 1107.
 - #35: CONFIRMED.
@@ -1194,7 +1215,7 @@ Whether a range exists in the lower zone depends on history before #1. The visib
 - #6 BREAKOUT_UP by strong bar: close 413 >= 368.75, move 1.90 V_r, close above the midpoint 330.5, and the gap is against the breakout. The slot enters EXIT, with O = 100.
 - #7 IMPULSE (the 12.6.1 window); CONFIRMED #9. The later events are unchanged.
 - #43 REENTRY (333); #47 ACCEPTED.
-- #53 LINK with ov 100%: band 152 to 232, R0 border 2 px, "in old value", alert suffix `overlaps 15m range from {start of R0} (100%)`.
+- #53 LINK with ov 100%: band 152 to 232, R0 border 2 px, "in old value", and the alert names the overlap.
 - At #65 the band is 154 to 352. R0's last acceptance event is #62, so its age is 3. It is not consumed, because that needs a close <= 83.25.
 
 #### 12.6.11 Higher timeframes
@@ -1399,6 +1420,35 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 - At K = 1.5 there are 2.4 times as many breakouts, with the same result. K stays at 3.0.
 - A breakout alert therefore reports an event. It does not predict direction.
 
+**Live review (D22).** On the first day in use, 2026-12-16, version 0.9.0 sent 25 alerts on 13 markets (15m). They belong to 17 ranges. The owner judged each one on a review page: 6 good, 11 bad. [The case file](../tests/cases/live-2026-12-16.md) lists them.
+
+- **Reasons for "bad":** no clear range, an impulse that only corrects the move before it, an impulse that is too small, a single bar, or a slow move over hours. The owner looks for 3 to 4 strong bars in one direction and then a clear, longer range.
+- **What separates the two groups:** the length of the range. All 6 good ranges have at least 16 joined bars at the breakout, 9 of the 11 bad ones have 6 to 11.
+- **Rule:** ranges with fewer than 12 joined bars send no alert (8.2). It only filters alerts, so the engine and every golden master stay as they are.
+
+| Measured | Without the rule | With the rule |
+|---|---|---|
+| Alerts of the 6 good ranges | 8 | 8 |
+| Alerts of the 11 bad ranges | 17 | 2 |
+| 18 labelled cases: ranges / breakouts | 14 of 18 / 8 of 15 | 14 of 18 / 8 of 15 |
+| 18 labelled cases: unlabelled alerts | 29 | 22 |
+| Breakouts on 125 charts (56,214 bars, the 18 labelled ones included; throwaway model) that end FAILED | 98 of 536 (18%) | 54 of 342 (16%) |
+
+The 194 breakouts that the rule leaves out fail more often (44, or 23%).
+
+Tested on the same verdicts and not adopted:
+
+| Variant | Why not |
+|---|---|
+| a minimum impulse size of 4 V | drops two ranges that the owner rates as good |
+| no impulse that corrects the move before it | drops a confirmed labelled case |
+| a pullback of at most 45% of the impulse | drops a range that the owner rates as good and none of the bad ones |
+| a minimum speed of the impulse | drops the lower zone that the owner drew by hand ([case 2](../tests/cases/gbpusd-15m-2026-12-14-lower-zone.md)) |
+| waiting one more bar after the breakout | skips only 39 of 535 breakouts, and not the false one of that day |
+
+- **Caution:** the rule was found on these verdicts, so they don't prove it. The alerts of the following days are the first independent check.
+- **Open:** the owner wants an excursion that comes back to widen the range (case 9 of the review). This changes the engine and is tested separately.
+
 ## 13. Milestones
 
 | Milestone | Scope | Exit criteria |
@@ -1425,7 +1475,7 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 | Narrow margins: only M = 6 keeps all alert bars; #63 joins by 0.07 V; edges hold only for coverage shares 0.20 to 0.25 | track in calibration; do not expose as inputs |
 | The real V (about 102 px) is near the top of the robust Core span of 30 to 105 px (0.45 to 1.57 × 67); Full holds only to 74 px | Core is the default; check the reference at the real V on the real chart in every milestone from M2 on |
 | Full mode reacts late at a higher V | Core is the default; documented |
-| Sideways data still alerts: 1.4 to 1.7 alerts per 100 bars in the suites (Core) | rec; suites as ceilings; D1, D2 |
+| Sideways data still alerts: 1.0 to 1.5 alerts per 100 bars in the suites (Core, with the 12-bar rule; 1.4 to 1.7 without) | rec; suites as ceilings; D1, D2, D22 |
 | A slow drift stretches the Core (S9: 6.4 V tall) | migration bit and text; density floor; D3 |
 | The 100-bar median mixes sessions; gaps can still create impulses (the guard covers breakouts only) | measure in calibration |
 | Requested slots show events one chart bar after the slot close | inherent to non-repainting; the early warning is parked (D15) |
@@ -1513,6 +1563,14 @@ Not adopted: K = 3.3 (H2 in 12.7), and a lower K (12.7, "What follows a breakout
 
 The first release is a beta (D21). The release targets and the sideways measurement move to milestone M9.
 
+## Changes in 0.9.1
+
+The first day of live alerts led to two changes on the chart side (D22). The engine is the same as in 0.9.0.
+
+- **Minimum range bars for alerts** (8.2, 9): ranges with fewer than 12 joined bars send no alert. Boxes and markers stay.
+- **Message texts** (8.4): the market, the event and its direction come first, "with" or "against the impulse" replaces "continuation" and "reversal", and lengths replace clock times.
+- **Input order:** a study keeps its saved inputs by position. The new input is therefore declared last and shown in the group "Alerts".
+
 ## Decisions
 
 Status as of 2026-12-16. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -1531,7 +1589,7 @@ Status as of 2026-12-16. "Adopted" means the recommended default is in force and
     - The bar times are recorded in the reference case file (11.1), and more than 120 bars before #1 are available on the chart.
     - The real V is about 102 px. The harness keeps V fixed at 67 px.
     - Since M3a the lower zone is a range on the real chart. It breaks out at #7 (at #8 before the two-bar clause, D20), not at #6, so 12.6.10 stays illustrative (reference case file).
-11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before version 1.0 (D21). 18 cases are confirmed so far, without sideways stretches.
+11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before version 1.0 (D21). 18 cases are confirmed so far, without sideways stretches. The 17 verdicts of the live review (12.7) are a separate set, because they judge ranges that the indicator had proposed.
 12. **D12 Quiet continuation.** Adopted after the owner's review of M3: a range that ends LEFT on the side of its impulse keeps the cycle alive (4.4). It closes a detection gap on the real chart and raises the suite rates slightly: breakouts from 0.47 to 0.48 (N2) and from 0.58 to 0.61 (N3) per 100 bars, failed breakouts from 0.18 to 0.19 (N2). The new rates became the ceilings of 12.5. D18 and D20 later added exceptions.
 13. **D13 Taps.** Adopted after the owner's review of M3:
     - Taps are counted per side and shown; the number of taps for a mature range is an input (default 3 per side).
@@ -1545,3 +1603,4 @@ Status as of 2026-12-16. "Adopted" means the recommended default is in force and
 19. **D19 Third pass with one hypothesis.** Decided by the owner (2026-12-15): 14 new cases are labelled, and the two-bar breakout clause H3 is judged on them by criteria set in advance (12.7). If H3 is adopted, the suite rates may rise to its trial values, as an exception to D12.
 20. **D20 Two-bar breakout.** Decided by the owner after the third pass (2026-12-16): the two-bar clause is adopted (4.1). The owner accepts that the range in the lower zone of the reference case now breaks out one bar earlier. The suite rates rise to the trial values of 12.7.
 21. **D21 Beta before the targets are met.** Decided by the owner (2026-12-16): the first release is a beta, although the targets of 12.7 are missed. Its version is 0.9.0. More rules tuned on the same 18 cases would fit those cases, not the market. The README names the measured rates. The targets apply to version 1.0. Labelled sideways stretches (D2) and more cases follow after the beta, from real use.
+22. **D22 Minimum length for alerts, new message texts.** Decided by the owner after the first day of live alerts (2026-12-16): ranges with fewer than 12 joined bars send no alert, and the messages follow 8.4. The number is an input. This is version 0.9.1.

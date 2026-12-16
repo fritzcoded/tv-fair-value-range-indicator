@@ -5,7 +5,7 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 0.9.0 (beta). The README lists the known limits.
+// Version: 0.9.1 (beta). The README lists the known limits.
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -1265,12 +1265,14 @@ string iTf3       = input.timeframe("240", "", inline = "tf3", group = GRP_TF)
 color  iColor3    = input.color(#9C27B0, "", inline = "tf3", group = GRP_TF, tooltip = TF_TIP)
 int    iKeep      = input.int(10, "Ranges kept per timeframe", minval = 1, maxval = 30, tooltip = "How many ended ranges stay on the chart. When there are more, consumed ranges go first, then tested ones, then untested ones, the oldest first in each group.")
 int    iHorizon   = input.int(500, "Relevance horizon (bars)", minval = 50, maxval = 5000, tooltip = "An ended range disappears after this many bars of its own timeframe without price trading in it.")
-bool   iAlertForm = input.bool(true, "Alert: range forming", tooltip = "Sends an alert when a range forms. Create one TradingView alert with the condition \"Any alert() function call\".")
-bool   iAlertBo   = input.bool(true, "Alert: breakout", tooltip = "Sends an alert when a range breaks out, and when a breakout fails because the close returns inside the range within 3 bars.")
-bool   iAlertRe   = input.bool(false, "Alert: price in former range", tooltip = "Sends an alert when price first closes inside a past range that it had not come back to since the range ended. Such a range is where price often stops and trades sideways again.")
-bool   iShowCand  = input.bool(true, "Show candidates", tooltip = "Draws a faint outline while bars after an impulse are being tested as a range.")
-string iSecond    = input.string("None", "Second boundary", options = ["None", "Core", "Taps", "Full"], tooltip = "Outlines another pair of edges of the current range and of past ranges.")
-bool   iShowTable = input.bool(true, "Show status table", tooltip = "Shows one row per timeframe at the top right: its state, the current range's edges and bar count, and its last event.")
+string GRP_ALERTS = "Alerts"
+bool   iAlertForm = input.bool(true, "Alert: range forming", group = GRP_ALERTS, tooltip = "Sends an alert when a new range has reached the minimum number of bars set below. Create one TradingView alert with the condition \"Any alert() function call\".")
+bool   iAlertBo   = input.bool(true, "Alert: breakout", group = GRP_ALERTS, tooltip = "Sends an alert when a range breaks out, and when a breakout fails because the close returns inside the range within 3 bars.")
+bool   iAlertRe   = input.bool(false, "Alert: price in former range", group = GRP_ALERTS, tooltip = "Sends an alert when price first closes inside a past range that it had not come back to since the range ended. Such a range is where price often stops and trades sideways again.")
+string GRP_SHOW   = "Display"
+bool   iShowCand  = input.bool(true, "Show candidates", group = GRP_SHOW, tooltip = "Draws a faint outline while bars after an impulse are being tested as a range.")
+string iSecond    = input.string("None", "Second boundary", options = ["None", "Core", "Taps", "Full"], group = GRP_SHOW, tooltip = "Outlines another pair of edges of the current range and of past ranges.")
+bool   iShowTable = input.bool(true, "Show status table", group = GRP_SHOW, tooltip = "Shows one row per timeframe at the top right: its state, the current range's edges and bar count, and its last event.")
 string GRP_TAPS   = "Taps"
 bool   iShowTaps  = input.bool(true, "Show taps", group = GRP_TAPS, tooltip = "A tap is a visit of the close to the top or bottom quarter of the range. The next tap on the same side needs a close back in the other half. Shows the tap counts (top/bottom) in the range's text and in the alerts, and a small dot above or below each tap bar.")
 int    iMature    = input.int(3, "Taps for a mature range", minval = 1, maxval = 10, group = GRP_TAPS, tooltip = "A range is called mature once it has at least this many taps on each side.")
@@ -1279,6 +1281,8 @@ bool   iBoMature  = input.bool(false, "Breakout alerts: mature ranges only", gro
 bool   iUseStart  = input.bool(false, "Calculation start", inline = "start", tooltip = "Bars before this time are ignored. Use it to get the same ranges on charts with different loaded history.")
 int    iStart     = input.time(timestamp("01 Jan 2025 00:00 +0000"), "", inline = "start")
 bool   iDebug     = input.bool(false, "Debug mode", tooltip = "Shows the engine's values in the Data Window, an event table and Pine Logs, and checks the internal rules (invariants). A broken rule appears as a warning in the table.")
+// Declared last: a study on a chart keeps its saved inputs by position, so a new input must not shift the others.
+int    iAlertBars = input.int(12, "Minimum range bars for alerts", minval = 4, maxval = 300, group = GRP_ALERTS, tooltip = "A range sends alerts only once it has at least this many bars. Shorter ranges are still drawn and marked. Set it to \"Minimum range bars (M)\" or lower to get the alerts of every range.")
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
@@ -1467,6 +1471,7 @@ type Snap
 // @field prevBoDir The breakout direction after the last processed slot bar.
 // @field prevMature Whether the range was mature after the last processed slot bar.
 // @field prevKey The range key after the last processed slot bar.
+// @field prevN The range's joined bars after the last processed slot bar.
 // @field lastEv The last key events, for the status table.
 // @field lastEvTime The open time of the slot bar of lastEv.
 // @field candBox The candidate outline.
@@ -1495,6 +1500,7 @@ type Slot
     int prevBoDir = 0
     bool prevMature = false
     int prevKey
+    int prevN = 0
     int lastEv = 0
     int lastEvTime
     box candBox
@@ -1784,34 +1790,44 @@ fvrEdges(float b, float t) =>
 fvrJoin(string a, string b) =>
     a == "" ? b : b == "" ? a : a + "\n" + b
 
-// @function Builds the alert messages of one slot bar (concept §8.2, §8.4), one per line. Requested slots end each line
-// with the close time of their bar.
+// @function Formats a time span for alert messages, such as "45 minutes", "17 hours" or "3 days" (concept §8.4).
+// @param ms The span in milliseconds.
+// @returns The text: minutes below 2 hours, hours below 2 days, otherwise days.
+fvrSpan(float ms) =>
+    float minutes = math.max(ms, 0) / 60000
+    minutes < 120 ? str.tostring(math.round(minutes)) + " minutes" : minutes < 2880 ? str.tostring(math.round(minutes / 60)) + " hours" : str.tostring(math.round(minutes / 1440)) + " days"
+
+// @function Builds the alert messages of one slot bar (concept §8.2, §8.4), one per line. Ranges with fewer than
+// iAlertBars joined bars send none.
 // @param s The slot. It is only read; its prev fields hold the slot bar before.
 // @param sn The slot bar's fields.
 // @returns The messages, or an empty string.
 fvrMessages(Slot s, Snap sn) =>
     string msg = ""
-    if not na(sn) and sn.ev != 0
-        string head = "FVR | " + syminfo.ticker + " " + s.label + " | "
-        string tail = s.mode == 2 ? " | " + s.label + " bar closed " + str.format_time(sn.tClose, "HH:mm", syminfo.timezone) : ""
+    if not na(sn)
+        string head = syminfo.ticker + " " + s.label + ": "
         float aB = fvrPick(bounds, sn.cB, sn.fB, sn.eB)
         float aT = fvrPick(bounds, sn.cT, sn.fT, sn.eT)
         string tapCounts = "taps " + str.tostring(sn.tapsT) + "/" + str.tostring(sn.tapsB)
         string tapPart = iShowTaps ? " | " + tapCounts : ""
+        string bars = str.tostring(sn.n) + " bars"
+        bool longNow = sn.status != FVR_ST_NONE and sn.n >= iAlertBars
+        // The same range was long enough on the slot bar before. Joined bars and tap counts never fall within a range.
+        bool longBefore = sn.key == s.prevKey and s.prevN >= iAlertBars
         // Maturity (concept §1.1) is a chart-side label: at least iMature taps on each side.
         bool matureNow = sn.status != FVR_ST_NONE and sn.tapsT >= iMature and sn.tapsB >= iMature
-        if iAlertForm and fvrHasFlag(sn.ev, FVR_EV_FORMING)
-            msg := fvrJoin(msg, head + "RANGE FORMING after " + (sn.rDir > 0 ? "UP" : "DOWN") + " impulse | " + fvrEdges(aB, aT) + " | since " + str.format_time(sn.key, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(sn.n) + " bars)" + tapPart + (na(sn.linkKey) ? "" : " | overlaps " + s.label + " range from " + str.format_time(sn.linkKey, "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(math.round(sn.linkOv * 100)) + "%)") + tail)
-        // A range becomes mature on the bar where both tap counts first reach iMature. Tap counts never fall within a range.
-        if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and not (s.prevMature and sn.key == s.prevKey)
-            msg := fvrJoin(msg, head + "RANGE MATURE | " + fvrEdges(aB, aT) + " | " + tapCounts + tail)
-        if iAlertBo and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN)) and (not iBoMature or matureNow)
-            string kind = (sn.boKind == 1 ? "strong bar" : sn.boKind == 3 ? "two bars" : "impulse") + ", " + (sn.boDir == sn.rDir ? "continuation" : "reversal")
-            msg := fvrJoin(msg, head + "BREAKOUT " + (sn.boDir > 0 ? "UP" : "DOWN") + " (" + kind + ") | from " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + tail)
-        if iAlertBo and fvrHasFlag(sn.ev, FVR_EV_FAILED) and (not iBoMature or s.prevMature)
-            // The frozen edges and direction are the ones of the slot bar before: the failed bar can join and move the
-            // edges, and it can break out again.
-            msg := fvrJoin(msg, head + "BREAKOUT " + (s.prevBoDir > 0 ? "UP" : "DOWN") + " FAILED | back inside " + fvrEdges(s.prevB, s.prevT) + " | close " + fvrPrice(sn.c) + tail)
+        if iAlertForm and sn.status == FVR_ST_FORMING and longNow and not longBefore
+            msg := fvrJoin(msg, head + "NEW RANGE after " + (sn.rDir > 0 ? "an UP" : "a DOWN") + " impulse | " + bars + " | " + fvrEdges(aB, aT) + tapPart + (na(sn.linkKey) ? "" : " | overlaps a former range (" + str.tostring(math.round(sn.linkOv * 100)) + "%)"))
+        if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and longNow and not (s.prevMature and longBefore)
+            msg := fvrJoin(msg, head + "RANGE MATURE | " + bars + " | " + fvrEdges(aB, aT) + " | " + tapCounts)
+        if iAlertBo and longNow and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN)) and (not iBoMature or matureNow)
+            string side = (sn.boDir > 0 ? "UP" : "DOWN") + ", " + (sn.boDir == sn.rDir ? "with" : "against") + " the impulse"
+            string kind = sn.boKind == 1 ? "strong bar" : sn.boKind == 3 ? "two bars" : "impulse"
+            msg := fvrJoin(msg, head + "BREAKOUT " + side + " | range of " + bars + " | " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + " | " + kind)
+        if iAlertBo and longBefore and fvrHasFlag(sn.ev, FVR_EV_FAILED) and (not iBoMature or s.prevMature)
+            // The frozen edges, direction and length are the ones of the slot bar before: the failed bar can join and
+            // move the edges, and it can break out again.
+            msg := fvrJoin(msg, head + "BREAKOUT " + (s.prevBoDir > 0 ? "UP" : "DOWN") + " FAILED, price is back inside | " + fvrEdges(s.prevB, s.prevT) + " | close " + fvrPrice(sn.c))
         // Price in former range (§6.1): one line per ended range first entered on this slot bar. The state is exported
         // on every confirmed live bar and on the arrival bar of a requested slot, so it is there whenever the alert can
         // be sent.
@@ -1819,10 +1835,10 @@ fvrMessages(Slot s, Snap sn) =>
             int nRec = int(array.get(sn.state, 11))
             for i = 0 to nRec - 1
                 int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
-                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen
+                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen and array.get(sn.state, b + FVR_RC_N) >= iAlertBars
                     [oB, oT] = fvrLedEdges(sn.state, b, bounds)
                     string oTaps = iShowTaps ? " | taps " + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_B)) : ""
-                    msg := fvrJoin(msg, head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range from " + str.format_time(int(array.get(sn.state, b + FVR_RC_KEY)), "yyyy-MM-dd HH:mm", syminfo.timezone) + " to " + str.format_time(int(array.get(sn.state, b + FVR_RC_END)), "yyyy-MM-dd HH:mm", syminfo.timezone) + " | close " + fvrPrice(sn.c) + oTaps + tail)
+                    msg := fvrJoin(msg, head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range of " + str.tostring(array.get(sn.state, b + FVR_RC_N)) + " bars, ended " + fvrSpan(sn.tClose - array.get(sn.state, b + FVR_RC_END)) + " ago | close " + fvrPrice(sn.c) + oTaps)
     msg
 
 // @function Commits a slot bar after its confirmed chart execution (concept §11.8, step 5): lastEvent, the values the
@@ -1837,6 +1853,7 @@ fvrCommit(Slot s, Snap sn) =>
     s.prevBoDir := sn.boDir
     s.prevMature := sn.status != FVR_ST_NONE and sn.tapsT >= iMature and sn.tapsB >= iMature
     s.prevKey := sn.key
+    s.prevN := sn.n
     int shown = sn.ev
     for f in array.from(FVR_EV_EXCURSION, FVR_EV_NOJOIN, FVR_EV_DEFER, FVR_EV_TAP_TOP, FVR_EV_TAP_BOTTOM)
         shown -= fvrHasFlag(shown, f) ? f : 0
