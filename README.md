@@ -2,7 +2,9 @@
 
 A TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** early development version. It detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms, breaks out or fails to break out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
+> **Status:** beta, version 0.9.0. All planned features are in place, but the indicator still misses some ranges and many breakouts. Read [Known limits](#known-limits) before you rely on its alerts.
+
+The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms, breaks out or fails to break out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
 ## Idea
 
@@ -54,6 +56,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 
 1. Open the Pine Editor in TradingView, paste the contents of [src/fair_value_range.pine](src/fair_value_range.pine) into a new indicator and click "Add to chart".
 2. To get alerts, create one alert on the indicator with the condition "Any alert() function call".
+3. An alert keeps the script version and the inputs it was created with. After you update the script or change an input, delete the alert and create it again.
 
 **On the chart:**
 
@@ -78,7 +81,7 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Timeframe 3 | off, 4H, purple | A third timeframe. It must be higher than the chart's timeframe and differ from the others. |
 | Ranges kept per timeframe | 10 | How many past ranges stay on the chart (up to 30). When there are more, consumed ranges are removed first, then tested ones, then untested ones, the oldest first in each group. |
 | Relevance horizon (bars) | 500 | A past range disappears after this many bars of its own timeframe without price trading in it. |
-| Alert: range forming / breakout | on / on | Which alerts are sent. |
+| Alert: range forming / breakout | on / on | Which alerts are sent. The breakout alert includes failed breakouts. |
 | Alert: price in former range | off | Sends an alert when price first closes inside a past range that it had not come back to since the range ended. |
 | Show candidates | on | Draws the dotted candidate outline. |
 | Second boundary | None | Also outlines another pair of edges (Core, Taps or Full) of the current range and of past ranges. |
@@ -90,11 +93,36 @@ A tap is a visit of the closing price to the top or bottom quarter of the range.
 | Calculation start | off | Ignores bars before this time, so charts with different loaded history show the same ranges. |
 | Debug mode | off | Shows the internal values in the Data Window, an event table and Pine Logs, and checks the indicator's internal rules. A broken rule appears as a warning in the table. |
 
+**Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. If you see ranges that are too short, raise "Minimum range bars (M)".
+
+## Known limits
+
+The rules were checked on 18 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 15 of them the range ends with a breakout. The indicator ran with its defaults.
+
+| Measured | Beta | Goal for version 1.0 |
+|---|---|---|
+| Ranges found, starting within two bars of the marked start | 14 of 18 (78%) | at least 80% |
+| Breakouts signalled on the marked bar or the bar after | 8 of 15 (53%) | at least 80% |
+| Extra alerts around the marked range | 1.6 per chart | at most 1 |
+
+- **Small sample:** 18 charts are few, and most of them were also used to improve the rules. Expect weaker results on other charts. The charts and results are listed in [tests/cases/calibration.md](tests/cases/calibration.md).
+- **Missed breakouts:** the typical reasons are a range that is found a few bars late or not at all, a Core that is narrower than the range you would draw by hand, and a breakout bar that is too weak. If the Core is too narrow for you, try the boundaries Taps or Full.
+- **Failed breakouts:** on 20 other charts, about one breakout in five closed back inside the range within three bars (1,172 of 5,673).
+- **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts). Use the alert as a hint to look at the chart, not as a trade signal.
+- **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it sends 1.4 to 1.7 alerts per 100 bars. On real charts this is not measured yet.
+- **Chart types:** only standard candles and bars work, not Heikin Ashi, Renko or similar types.
+
+Feedback from real use helps to reach version 1.0. Open a GitHub issue with the symbol, the timeframe, the time of the range and what you expected.
+
 ## Development
 
 The script is written in Pine Script v6. The full specification is in [docs/concept.md](docs/concept.md).
 
 During development the script is compiled and tested on live charts through [TradingView MCP Bridge](https://github.com/tradesdontlie/tradingview-mcp). This is a third-party MCP server, not affiliated with TradingView, that lets an AI coding assistant work with a locally running TradingView Desktop app. You don't need it to use the indicator.
+
+## License
+
+The indicator and all other files in this repository are published under the [Mozilla Public License 2.0](LICENSE). You may use, change and share them. If you share a changed version of a file, you must publish that file under the same license.
 
 ## Disclaimer
 

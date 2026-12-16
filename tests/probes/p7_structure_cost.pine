@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P7 (concept §12.3): does a 24-element request site with an array compile, and what does the full load cost?
 // The dummy engine does the same kind of work per bar as the real one: sorted inserts into arrays of up to 300 values,
 // a coverage pass with binary searches, a 690-float ledger and the state array on the last bar.

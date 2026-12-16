@@ -1,10 +1,11 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Status: milestone M8, release calibration (impulses, candidates, forming ranges, taps, breakouts with pending, failed
-// and confirmed results, quiet endings, alerts and markers, the ledger of ended ranges, overlap links, up to three
-// timeframe slots, and the invariant checks of debug mode).
+// Version: 0.9.0 (beta). The README lists the known limits.
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====

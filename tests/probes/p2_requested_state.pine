@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P2 (concept §12.3): does var state computed inside request.security() match the same state on a native chart?
 // Use: add to a 15m chart and read the requested rows of the result table (bottom left). Then switch the chart to
 // 60 and to D and read the native rows for the same bar times.

@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Probe P8 (concept §12.3): does `barstate.islast ? state : na` inside request.security() with lookahead_on arrive
 // exactly on the chart bars of the last slot bar, holding the state packed before that bar? Does it work in history,
 // Bar Replay and realtime without a runtime error?

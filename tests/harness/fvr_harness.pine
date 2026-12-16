@@ -1,4 +1,7 @@
 //@version=6
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // FVR test harness (concept §12.2).
 // It feeds embedded cases onto chart bars and checks every engine output against the expected values of §12.5 and §12.6.
 // Case R is fed from chart bar "Feed start", the synthetic cases from "Cases start" and the sideways suites from "Suites start".
