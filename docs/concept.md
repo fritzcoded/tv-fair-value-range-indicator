@@ -715,6 +715,7 @@ tests/harness/fvr_harness.pine    engine copy, embedded cases and suites (12.2)
 tests/cases/gbpusd-*.md           reference cases: description, digitised bars, expected outputs
 tests/cases/calibration.md        labelled cases of 12.7: bar times, labels, results; no market data
 docs/concept.md                   this document
+docs/tradingview-description.txt  text for publishing the script on TradingView
 ```
 
 ### 11.2 Script layout

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A TradingView indicator written in Pine Script v6. It detects **fair value ranges**: the consolidation zone a market forms after an unusually strong rise or fall (an impulse). It works on any instrument and any timeframe, and can show up to three timeframes in one chart.
 
-Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M9 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert), M6 (higher timeframes, slim: early warning parked, D15) and M7 (robustness: invariant checks, T3 to T6, T9) are done. Current milestone: **M8, beta release 0.9.0**. The measured rates miss the targets of §12.7, and the README names them (D21). M9, version 1.0, needs more labelled cases and sideways stretches.
+Status: the concept is complete in [docs/concept.md](docs/concept.md). Implementation follows milestones M0 to M9 (§13 of the concept). M0 (platform probes), M1 (units and impulses), M2 (forming), M3 (endings, native alerts and markers), M3a (quiet continuation, taps and the Taps boundary), M4 (ledger of ended ranges), M5 (overlap links and the re-entry alert), M6 (higher timeframes, slim: early warning parked, D15), M7 (robustness: invariant checks, T3 to T6, T9) and M8 (calibration and the beta release v0.9.0, D21) are done. Current milestone: **M9, version 1.0**. The beta misses the targets of §12.7, and the README names the measured rates. Version 1.0 needs more labelled cases from real use and labelled sideways stretches.
 
 ## Ground rules
 
@@ -20,7 +20,8 @@ Status: the concept is complete in [docs/concept.md](docs/concept.md). Implement
   - The Pine Editor shows these blocks when you hover over a call.
 - **README.md is the public documentation.** Update it in the same change whenever features, inputs, alerts, usage or project status change. Write it for TradingView users, not for people developing this repo. Development notes belong in this file instead.
 - **License.** The repository is under the Mozilla Public License 2.0 ([LICENSE](LICENSE)). Every script starts with `//@version=6`, followed by the license notice. Add it to new scripts too.
-- **Version number.** It stands in the header of `src/fair_value_range.pine` and in the README status. Change both together. After a rule change, measure the cases in [tests/cases/calibration.md](tests/cases/calibration.md) again and update the README's known limits.
+- **Version number.** It stands in the header of `src/fair_value_range.pine` and in the README status. Change both together. [docs/tradingview-description.txt](docs/tradingview-description.txt) names it too. After a rule change, measure the cases in [tests/cases/calibration.md](tests/cases/calibration.md) again and update the README's known limits and the description.
+- **TradingView description.** [docs/tradingview-description.txt](docs/tradingview-description.txt) is the text for publishing the script on TradingView. TradingView's script publishing rules apply: English, plain ASCII, its own formatting tags, no links to other websites (GitHub included), no calls for comments, and every claim backed by a measurement.
 - **docs/concept.md is the specification.** To change a rule, change it there first, then in the code and in the harness. Its expected values (§12.5, §12.6) are the golden master for every test.
 
 ## Tooling
