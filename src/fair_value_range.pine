@@ -29,10 +29,12 @@ float FVR_PEAK_FACTOR     = 0.5     // peak factor of the Core threshold (§3.3)
 float FVR_DENSITY_DIV     = 8.0     // density floor: peak coverage of at least n/8 from n >= 2M (§3.3)
 float FVR_ZONE_CORE       = 1.25    // acceptance zone: at most 1.25 V_r beyond the Core (§3.4)
 float FVR_STRONG_BAR      = 1.5     // strong breakout bar: at least 1.5 V_r and above the range record (§4.1)
+float FVR_TWO_BAR_MOVE    = 2.0     // two-bar breakout: both moves together at least 2.0 V_r ... (§4.1)
+float FVR_TWO_BAR_DIST    = 1.5     // ... and the close at least 1.5 V_r beyond the edge (§4.1)
 float FVR_GAP_OPEN        = 0.5     // gap guard: an opening gap above 0.5 V_r ... (§4.1)
 float FVR_GAP_BODY        = 1.0     // ... needs a body of at least 1.0 V_r (§4.1)
 int   FVR_PENDING_BARS    = 3       // a breakout is confirmed after 3 bars (§4.3)
-int   FVR_EXIT_BARS       = 8       // exit window after a strong-bar breakout (§3.2)
+int   FVR_EXIT_BARS       = 8       // exit window after a strong-bar or two-bar breakout (§3.2)
 int   FVR_MAX_JOINED      = 300     // a range is STALE at 300 joined bars ... (§3.2)
 int   FVR_MAX_AGE         = 600     // ... or 600 slot bars (§3.2)
 float FVR_TAP_BAND        = 0.25    // tap band: the outer quarter of the tap envelope (§3.7)
@@ -455,7 +457,7 @@ fvrTapFailed(array<float> tp, int side, float level) =>
 // @param rStatus The range's status.
 // @param rDir The direction of the impulse that built it.
 // @param rBoDir The breakout direction, 0 if none.
-// @param rBoKind The breakout kind: 1 strong bar, 2 impulse, 0 none.
+// @param rBoKind The breakout kind: 1 strong bar, 2 impulse, 3 two bars, 0 none.
 // @param rCB The Core bottom.
 // @param rCT The Core top.
 // @param rFB The Full bottom.
@@ -491,7 +493,7 @@ fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, fl
 // @param rEnd The close time of its last joined bar.
 // @param rDir The direction of the impulse that built it.
 // @param rBoDir The breakout direction, 0 if none.
-// @param rBoKind The breakout kind: 1 strong bar, 2 impulse, 0 none.
+// @param rBoKind The breakout kind: 1 strong bar, 2 impulse, 3 two bars, 0 none.
 // @param rCB The Core bottom.
 // @param rCT The Core top.
 // @param rFB The Full bottom.
@@ -786,6 +788,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
     bool counted = not na(c) and tOpen >= startTime
     float c1 = c[1]
+    float o1 = o[1]
     int idx = cnt
     float tr = not counted ? na : (cnt == 0 or na(c1)) ? h - l : math.max(h, c1) - math.min(l, c1)
     float dc = not counted or cnt == 0 or na(c1) ? 0.0 : math.abs(c - c1)
@@ -961,6 +964,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             int sigma = c >= tE + FVR_TAU * vRbar ? 1 : c <= bE - FVR_TAU * vRbar ? -1 : 0
             bool brk = false
             bool strong = false
+            bool twoBar = false
             if sigma != 0 and not na(c1)
                 bool eligible = sigma * (o - c1) <= FVR_GAP_OPEN * vRbar or sigma * (c - o) >= FVR_GAP_BODY * vRbar
                 strong := eligible and sigma * (c - c1) >= FVR_STRONG_BAR * vRbar and sigma * (c - (h + l) / 2) >= 0 and sigma * (c - c1) > rRec
@@ -968,19 +972,25 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 if eligible and not strong
                     [bDir, bN, bOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
                     brk := bDir == sigma
+                    if not brk
+                        // Two bars that only together make the move; the gap guard covers the first one as well.
+                        float c2 = array.get(cw, 2)
+                        bool eligible1 = sigma * (o1 - c2) <= FVR_GAP_OPEN * vRbar or sigma * (c1 - o1) >= FVR_GAP_BODY * vRbar
+                        twoBar := eligible1 and sigma * (c - c1) > 0 and sigma * (c1 - c2) > 0 and sigma * (c - c2) >= FVR_TWO_BAR_MOVE * vRbar and sigma * (c - (sigma > 0 ? tE : bE)) >= FVR_TWO_BAR_DIST * vRbar
+                        brk := twoBar
             if brk
                 // §4.2: the range freezes at the values after t-1 and becomes PENDING; the next cycle starts.
                 ev += sigma > 0 ? FVR_EV_BREAKOUT_UP : FVR_EV_BREAKOUT_DOWN
                 rStatus := FVR_ST_PENDING
                 rBoDir := sigma
-                rBoKind := strong ? 1 : 2
+                rBoKind := strong ? 1 : twoBar ? 3 : 2
                 rPendK := 0
                 rBoX := c
                 rBoIdx := idx
                 x := c
                 org := sigma > 0 ? bE : tE
                 d := sigma
-                if not strong
+                if not strong and not twoBar
                     ev += FVR_EV_BO_IMPULSE
                     phase := FVR_PH_IMPULSE
                 else if sDir == sigma
@@ -1400,7 +1410,7 @@ fvrResolveSlot(bool on, string tfIn, string prev1, string prev2) =>
 // @field status The current range's status.
 // @field rDir The direction of the impulse that built the range.
 // @field boDir The breakout direction.
-// @field boKind The breakout kind: 1 strong bar, 2 impulse.
+// @field boKind The breakout kind: 1 strong bar, 2 impulse, 3 two bars.
 // @field cB The Core bottom.
 // @field cT The Core top.
 // @field fB The Full bottom.
@@ -1795,7 +1805,7 @@ fvrMessages(Slot s, Snap sn) =>
         if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and not (s.prevMature and sn.key == s.prevKey)
             msg := fvrJoin(msg, head + "RANGE MATURE | " + fvrEdges(aB, aT) + " | " + tapCounts + tail)
         if iAlertBo and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN)) and (not iBoMature or matureNow)
-            string kind = (sn.boKind == 1 ? "strong bar" : "impulse") + ", " + (sn.boDir == sn.rDir ? "continuation" : "reversal")
+            string kind = (sn.boKind == 1 ? "strong bar" : sn.boKind == 3 ? "two bars" : "impulse") + ", " + (sn.boDir == sn.rDir ? "continuation" : "reversal")
             msg := fvrJoin(msg, head + "BREAKOUT " + (sn.boDir > 0 ? "UP" : "DOWN") + " (" + kind + ") | from " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + tail)
         if iAlertBo and fvrHasFlag(sn.ev, FVR_EV_FAILED) and (not iBoMature or s.prevMature)
             // The frozen edges and direction are the ones of the slot bar before: the failed bar can join and move the

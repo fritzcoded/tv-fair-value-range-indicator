@@ -93,3 +93,11 @@ The 15m chart with a second timeframe of 1H, default inputs otherwise. Times are
 - **Second visit:** a separate 1H range, linked to the first one, as on 15m.
 - **Breakout:** the 1H breakout of the second visit reaches the chart at 08:00, right after the 15m bar of 07:45 that carries the labelled breakout.
 - **T2:** with a calculation start of 2026-11-01, the 1H timeframe requested on this 15m chart gave the same 20 events (from 2026-12-10 12:00) and the same 9 ledger records as the indicator on a 1H chart.
+
+### M8
+
+Full history, without a calculation start, default inputs, with the two-bar breakout (decision D20).
+
+- **First visit, Core mode:** BREAKOUT_UP on 2026-12-11 07:15, one bar earlier than before, decided by two bars. The frozen range is the same: Core 176 to 342 px, n = 41, taps 4/3.
+- **First visit, Taps mode:** unchanged, BREAKOUT_UP on 07:30 by a strong bar.
+- **Second visit:** unchanged in both modes: 2026-12-14 07:15 in Core mode, 07:45 in Taps mode, as labelled.

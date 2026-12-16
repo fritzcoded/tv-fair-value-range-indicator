@@ -28,7 +28,7 @@ One TradingView alert with the condition "Any alert() function call" covers ever
 - **Range forming:** a new range has formed after an impulse. If it forms inside an older range, the message names that range and how much of the smaller range lies in the overlap.
   `FVR | EURUSD 15m | RANGE FORMING after UP impulse | Core 1.10250 - 1.10380 | since 2026-03-02 04:00 (6 bars) | taps 2/1`
   `FVR | EURUSD 15m | RANGE FORMING after DOWN impulse | Core 1.10240 - 1.10330 | since 2026-03-04 09:00 (6 bars) | taps 1/1 | overlaps 15m range from 2026-03-02 04:00 (70%)`
-- **Breakout:** price closes outside a range with a strong move. The message says whether one strong bar or an impulse decided it, and whether the move continues the impulse that built the range or reverses it.
+- **Breakout:** price closes outside a range with a strong move. The message says what decided it: one strong bar, two bars that only together make a strong move (`two bars`), or an impulse. It also says whether the move continues the impulse that built the range or reverses it. The alert reports a breakout; it does not predict how far price will go.
   `FVR | EURUSD 15m | BREAKOUT DOWN (strong bar, reversal) | from Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2`
 - **Failed breakout:** price closes back inside the range within three bars of a breakout.
 - **Range mature** (optional, off by default): a range has reached the chosen number of taps on each side.

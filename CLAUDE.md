@@ -33,7 +33,7 @@ There is no local build, lint or test toolchain. Pine Script compiles only insid
   - **Size limit:** the harness is close to Pine's limit of 100,256 compiled tokens. The bridge's `pine check` doesn't report this error; only the chart does. Keep check texts short, and build shared ones once per bar.
   - **Contents:** it holds a verbatim copy of the engine section of [src/fair_value_range.pine](src/fair_value_range.pine), meaning everything between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`. After every engine change, copy that section over verbatim. To check that the copies match (no output means identical):
     `diff <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' src/fair_value_range.pine) <(sed -n '/==== ENGINE BEGIN ====/,/==== ENGINE END ====/p' tests/harness/fvr_harness.pine)`
-  - **Running it:** the harness feeds embedded cases onto chart bars, so it runs on any chart with at least 11,800 bars. Add it to a chart and read its result table at the top right (PASS or FAIL, one row per suite, with the first failure). Failed checks also go to Pine Logs.
+  - **Running it:** the harness feeds embedded cases onto chart bars, so it runs on any chart with at least 11,840 bars. Add it to a chart and read its result table at the top right (PASS or FAIL, one row per suite, with the first failure). Failed checks also go to Pine Logs.
     - **Case R:** the digitised reference bars of §12.6, on four engines (Core, Taps and Full at V = 67, and the free expanding V). It also checks the ledger record of r1 after #65 (§12.6.8).
     - **Synthetic cases (§12.5):** fed one after another on one engine, with a reset at each case start. Each case sets its boundary mode, N_keep and horizon, and compares its key events after the prefix with an expected string, plus the listed values and ledger records.
     - **Sideways suites N1 to N3:** generated in Pine with the PRNG of §12.5, 30 seeds 320 bars apart, each on a Core engine and a Taps engine. Their event rates must equal the two tables in §12.5.
@@ -99,6 +99,9 @@ Results of the chart tests of §12.4 that need a live chart or a second chart.
 | T8 Harness (M8) | Pass. Candidate restart at 0.75 V (D18): every suite of 12.5 and 12.6 passes on GBPUSD 15m. With the old 0.25 V in the harness, it fails at #46 and in S8, S27, N2 and N3. | 2026-12-15 |
 | Reference day (M8) | Pass. GBPUSD 15m at the real V: all alerts from 2026-12-10 22:15 on are the same as before the new restart threshold, 0 invariant warnings. | 2026-12-15 |
 | T9 Illiquid symbol | Pass. 1m, debug mode: ZO1! (tick 0.25, 11,720 bars) 115 ranges formed, 69 breakouts; PA1! (tick 0.5, 21,501 bars) 55 formed, 19 breakouts. Smallest V 4 ticks and smallest Core at forming 2 ticks on both: the floors bind and hold. | 2026-12-15 |
+| T8 Harness with the two-bar breakout (M8) | Pass. D20: every suite of 12.5 and 12.6 passes on GBPUSD 15m, with S28. Counter-tests: without the two-bar clause, S28, N2 and N3 fail in both modes; without the gap guard on the first bar, only S28 fails. | 2026-12-16 |
+| Reference day with the two-bar breakout (M8) | Pass. GBPUSD 15m at the real V: from 2026-12-10 22:15 on, only the breakout of the lower zone differs (Core mode 07:15 instead of 07:30 UTC, accepted by the owner). Taps mode is unchanged there. 0 invariant warnings in both modes. | 2026-12-16 |
+| Failure rate of two-bar breakouts (M8) | Pass. 20 charts not used before, 421,811 bars: 89 of 800 two-bar breakouts end FAILED (11%), against 884 of 4,043 strong-bar breakouts (22%). | 2026-12-16 |
 
 ## Pine Script pitfalls
 
