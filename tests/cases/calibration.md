@@ -39,6 +39,8 @@ Default inputs (Core, K = 3, M = 6, alerts from 12 bars on). The definitions are
 - **Breakout found:** that range breaks out in the labelled direction on the labelled bar or the bar after, and the alert is sent.
 - **Extra alerts:** all other new-range, breakout and failed-breakout alerts from 25 bars before the impulse to 20 bars after the breakout, or after the range if it has no breakout.
 
+Version 0.9.2 only adds the pullback to the messages (D23). It sends the same alerts, so these results hold for it too.
+
 The events were measured in TradingView on 2026-12-16 with version 0.9.0, on the full chart history. Version 0.9.1 has the same engine and only filters the alerts (D22), so its alerts were derived from these events. The bar on which a range reaches 12 bars comes from a throwaway model of the engine.
 
 | # | Chart | Range found | Breakout found | Extra alerts, 0.9.0 | Extra alerts, 0.9.1 | Note |

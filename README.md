@@ -2,7 +2,7 @@
 
 A TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** beta, version 0.9.1. All planned features are in place, but the indicator still misses some ranges and many breakouts. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** beta, version 0.9.2. All planned features are in place, but the indicator still misses some ranges and many breakouts. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms, breaks out or fails to break out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -29,19 +29,21 @@ One TradingView alert with the condition "Any alert() function call" covers ever
 
 **Only ranges with at least 12 bars send alerts.** Shorter ranges are still drawn, with their markers. You can change the number with the input "Minimum range bars for alerts".
 
-Each message starts with the market, the timeframe and what happened. Then come the length of the range in bars, its edges and the closing price. `taps 3/2` means three taps at the top and two at the bottom. Examples (illustrative values):
+Each message starts with the market, the timeframe and what happened. Then come the length of the range in bars, the pullback, the edges of the range and the closing price. `taps 3/2` means three taps at the top and two at the bottom. Examples (illustrative values):
 
 - **New range:** a range after an impulse has reached 12 bars. If it forms inside an older range, the message says how much of the smaller range lies in the overlap.
-  `EURUSD 15m: NEW RANGE after an UP impulse | 12 bars | Core 1.10250 - 1.10380 | taps 2/1`
-  `EURUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | Core 1.10240 - 1.10330 | taps 1/1 | overlaps a former range (70%)`
+  `EURUSD 15m: NEW RANGE after an UP impulse | 12 bars | pullback 22% | Core 1.10250 - 1.10380 | taps 2/1`
+  `EURUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | pullback 35% | Core 1.10240 - 1.10330 | taps 1/1 | overlaps a former range (70%)`
 - **Breakout:** price closes outside a range with a strong move. "With the impulse" means that price goes on in the direction of the impulse that built the range, "against the impulse" means that it turns back. The last part says what decided the breakout: one strong bar, two bars that only together make a strong move, or a new impulse. The alert reports a breakout; it does not predict how far price will go.
-  `EURUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2 | strong bar`
+  `EURUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | pullback 22% | Core 1.10250 - 1.10370 | close 1.10220 | taps 3/2 | strong bar`
 - **Failed breakout:** price closes back inside the range within three bars of a breakout.
   `EURUSD 15m: BREAKOUT DOWN FAILED, price is back inside | Core 1.10250 - 1.10370 | close 1.10290`
 - **Range mature** (optional, off by default): a range has reached the chosen number of taps on each side.
-  `EURUSD 15m: RANGE MATURE | 24 bars | Core 1.10250 - 1.10370 | taps 3/3`
+  `EURUSD 15m: RANGE MATURE | 24 bars | pullback 22% | Core 1.10250 - 1.10370 | taps 3/3`
 - **Price in former range** (optional, off by default): price closes inside a past range for the first time since that range ended. Such a range is where price often stops and trades sideways again.
   `EURUSD 15m: PRICE IN FORMER RANGE | Core 1.10250 - 1.10370 | range of 21 bars, ended 5 hours ago | close 1.10300 | taps 3/2`
+
+**Pullback:** this is how much of the impulse the range has given back. At 0% the far edge of the range lies at the end of the impulse, at 50% it has come back half of the way, and at 100% all of it. If price has closed clearly beyond that edge at least three times and then comes back, the most extreme of these closes counts instead of the edge. The pullback can therefore be higher than the box suggests. It is only information and doesn't decide whether an alert is sent. If a higher timeframe's range began before the first bar of the chart, the message leaves it out.
 
 **Higher timeframes:** every timeframe that is switched on sends the same alerts, with its own name, such as `EURUSD 1H: BREAKOUT UP`. A higher timeframe's alert arrives at the start of the first chart bar after its own bar has closed. If several timeframes have an event at the same moment, they come in one alert, one line each.
 
@@ -113,6 +115,7 @@ The rules were checked on 18 charts on which a person had marked the range or co
 - **12-bar rule:** the minimum length for alerts comes from one day of live alerts on 13 markets. It kept all 8 alerts of the ranges judged as good and 2 of the 17 alerts of the others. One day is little evidence. The verdicts are listed in [tests/cases/live-2026-12-16.md](tests/cases/live-2026-12-16.md).
 - **Missed breakouts:** the typical reasons are a range that is found a few bars late or not at all, a Core that is narrower than the range you would draw by hand, and a breakout bar that is too weak. If the Core is too narrow for you, try the boundaries Taps or Full.
 - **Failed breakouts:** on 20 other charts, about one breakout in five closed back inside the range within three bars. The length of the range makes no difference: 804 of 3,864 breakouts from ranges with at least 12 bars failed, and 334 of 1,615 from shorter ones (21% each). The 12-bar rule therefore means fewer alerts, not fewer failed breakouts.
+- **Pullback:** a large pullback is not proven to be a bad sign. On 125 charts, price reached a target as far away as the other side of the range in 22 of 51 cases (43%) with a pullback above 50%, and in 173 of 340 (51%) with less. The difference is within what chance can produce.
 - **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts). The same is true after a failed breakout: price reached the other side of the range as often as chance would (67%, 660 cases on 20 charts). Use the alert as a hint to look at the chart, not as a trade signal.
 - **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it sends 1.0 to 1.5 alerts per 100 bars. On real charts this is not measured yet.
 - **Chart types:** only standard candles and bars work, not Heikin Ashi, Renko or similar types.

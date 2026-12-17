@@ -5,7 +5,7 @@
 // Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 0.9.1 (beta). The README lists the known limits.
+// Version: 0.9.2 (beta). The README lists the known limits.
 indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)
 
 // ==== ENGINE BEGIN ====
@@ -1429,6 +1429,8 @@ fvrResolveSlot(bool on, string tfIn, string prev1, string prev2) =>
 // @field eT The tap envelope top.
 // @field tapsT The top tap count.
 // @field tapsB The bottom tap count.
+// @field x The impulse's extreme close X.
+// @field org The impulse's origin O.
 // @field state The state array on export bars, else na.
 type Snap
     int tOpen
@@ -1454,6 +1456,8 @@ type Snap
     float eT
     int tapsT
     int tapsB
+    float x
+    float org
     array<float> state
 
 // @type One timeframe slot on the chart side (concept §11.7).
@@ -1472,6 +1476,11 @@ type Snap
 // @field prevMature Whether the range was mature after the last processed slot bar.
 // @field prevKey The range key after the last processed slot bar.
 // @field prevN The range's joined bars after the last processed slot bar.
+// @field pullX The extreme close of the impulse that built the range; na if its FORMING bar was not seen (§8.5).
+// @field pullO That impulse's origin.
+// @field outer The outer level on the side of the origin; na if there is none.
+// @field outN The closes beyond the edge and the outer level since price was last back.
+// @field outX The most extreme of these closes.
 // @field lastEv The last key events, for the status table.
 // @field lastEvTime The open time of the slot bar of lastEv.
 // @field candBox The candidate outline.
@@ -1501,6 +1510,11 @@ type Slot
     bool prevMature = false
     int prevKey
     int prevN = 0
+    float pullX
+    float pullO
+    float outer
+    int outN = 0
+    float outX
     int lastEv = 0
     int lastEvTime
     box candBox
@@ -1594,10 +1608,10 @@ else
 else
     fvrNaSnapshot()
 
-Snap snN = Snap.new(eTOpen, eTClose, eC, ePhase, eEv, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eState)
-Snap sn1 = m1 == 1 ? snN : m1 == 2 ? Snap.new(q1TOpen, q1TClose, q1C, q1Phase, q1Ev, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1State) : na
-Snap sn2 = m2 == 1 ? snN : m2 == 2 ? Snap.new(q2TOpen, q2TClose, q2C, q2Phase, q2Ev, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2State) : na
-Snap sn3 = m3 == 1 ? snN : m3 == 2 ? Snap.new(q3TOpen, q3TClose, q3C, q3Phase, q3Ev, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3State) : na
+Snap snN = Snap.new(eTOpen, eTClose, eC, ePhase, eEv, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eX, eO, eState)
+Snap sn1 = m1 == 1 ? snN : m1 == 2 ? Snap.new(q1TOpen, q1TClose, q1C, q1Phase, q1Ev, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1X, q1O, q1State) : na
+Snap sn2 = m2 == 1 ? snN : m2 == 2 ? Snap.new(q2TOpen, q2TClose, q2C, q2Phase, q2Ev, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2X, q2O, q2State) : na
+Snap sn3 = m3 == 1 ? snN : m3 == 2 ? Snap.new(q3TOpen, q3TClose, q3C, q3Phase, q3Ev, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3X, q3O, q3State) : na
 
 // @function Whether a slot has a new slot bar on this execution (concept §7.4): its tOpen differs from lastEvent.
 // @param s The slot. It is only read.
@@ -1797,6 +1811,57 @@ fvrSpan(float ms) =>
     float minutes = math.max(ms, 0) / 60000
     minutes < 120 ? str.tostring(math.round(minutes)) + " minutes" : minutes < 2880 ? str.tostring(math.round(minutes / 60)) + " hours" : str.tostring(math.round(minutes / 1440)) + " days"
 
+// Closes beyond the edge that move the outer level once price is back (§8.5).
+int FVR_OUTER_BARS = 3
+
+// @function The lower of two levels after an up impulse, the higher one after a down impulse.
+// @param dir The direction of the impulse.
+// @param a The first level; may be na.
+// @param b The second level.
+// @returns The level further back towards the impulse's origin.
+fvrFurther(int dir, float a, float b) =>
+    na(a) ? b : dir > 0 ? math.min(a, b) : math.max(a, b)
+
+// @function The active edge on the side of the impulse's origin (concept §8.5).
+// @param sn The slot bar's fields, with a range.
+// @returns The bottom edge after an up impulse, the top edge after a down impulse.
+fvrOriginEdge(Snap sn) =>
+    sn.rDir > 0 ? fvrPick(bounds, sn.cB, sn.fB, sn.eB) : fvrPick(bounds, sn.cT, sn.fT, sn.eT)
+
+// @function One slot bar of the pullback state (concept §8.5): the impulse of the current range, and the outer level on
+// the side of its origin. The step only reads the slot, so the messages and the commit of a bar get the same values.
+// @param s The slot. It is only read; its pullback fields hold the slot bar before.
+// @param sn The slot bar's fields.
+// @returns [x, o, outer, outN, outX] after the bar, as in the slot's pullback fields.
+fvrPullStep(Slot s, Snap sn) =>
+    bool formed = fvrHasFlag(sn.ev, FVR_EV_FORMING)
+    bool same = not formed and sn.key == s.prevKey
+    float x = formed ? sn.x : same ? s.pullX : na
+    float o = formed ? sn.org : same ? s.pullO : na
+    float outer = same ? s.outer : na
+    int outN = same ? s.outN : 0
+    float outX = same ? s.outX : na
+    if sn.status == FVR_ST_FORMING or sn.status == FVR_ST_PENDING
+        float beyond = sn.rDir * (fvrFurther(sn.rDir, outer, fvrOriginEdge(sn)) - sn.c)
+        if beyond > FVR_TAU * sn.vR
+            outN += 1
+            outX := fvrFurther(sn.rDir, outX, sn.c)
+        else if beyond <= 0
+            if outN >= FVR_OUTER_BARS
+                outer := fvrFurther(sn.rDir, outer, outX)
+            outN := 0
+            outX := na
+    [x, o, outer, outN, outX]
+
+// @function The pullback part of a message, such as " | pullback 54%" (concept §8.5).
+// @param s The slot. It is only read.
+// @param sn The slot bar's fields, with a range.
+// @returns The text, or an empty string if the range's impulse is not known.
+fvrPullback(Slot s, Snap sn) =>
+    [x, o, outer, outN, outX] = fvrPullStep(s, sn)
+    float back = sn.rDir * (x - fvrFurther(sn.rDir, outer, fvrOriginEdge(sn))) / math.abs(x - o)
+    na(back) ? "" : " | pullback " + str.tostring(math.round(math.max(back, 0) * 100)) + "%"
+
 // @function Builds the alert messages of one slot bar (concept §8.2, §8.4), one per line. Ranges with fewer than
 // iAlertBars joined bars send none.
 // @param s The slot. It is only read; its prev fields hold the slot bar before.
@@ -1810,7 +1875,8 @@ fvrMessages(Slot s, Snap sn) =>
         float aT = fvrPick(bounds, sn.cT, sn.fT, sn.eT)
         string tapCounts = "taps " + str.tostring(sn.tapsT) + "/" + str.tostring(sn.tapsB)
         string tapPart = iShowTaps ? " | " + tapCounts : ""
-        string bars = str.tostring(sn.n) + " bars"
+        // The length and the pullback of the range. Without a range they are not used.
+        string bars = str.tostring(sn.n) + " bars" + fvrPullback(s, sn)
         bool longNow = sn.status != FVR_ST_NONE and sn.n >= iAlertBars
         // The same range was long enough on the slot bar before. Joined bars and tap counts never fall within a range.
         bool longBefore = sn.key == s.prevKey and s.prevN >= iAlertBars
@@ -1846,6 +1912,13 @@ fvrMessages(Slot s, Snap sn) =>
 // @param s The slot. Changed in place.
 // @param sn The slot bar's fields.
 fvrCommit(Slot s, Snap sn) =>
+    // The step compares with prevKey, so it runs before the prev fields change.
+    [pullX, pullO, outer, outN, outX] = fvrPullStep(s, sn)
+    s.pullX := pullX
+    s.pullO := pullO
+    s.outer := outer
+    s.outN := outN
+    s.outX := outX
     s.lastEvent := sn.tOpen
     s.last := sn
     s.prevB := fvrPick(bounds, sn.cB, sn.fB, sn.eB)

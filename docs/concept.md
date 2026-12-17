@@ -596,9 +596,9 @@ Requested events are sent with `alert.freq_once_per_bar`, on the first execution
 
 ```
 {ticker} {tf}: {body}
-NEW RANGE after {an UP|a DOWN} impulse | {n} bars | {Core|Taps|Full} {B} - {T}[ | taps {top}/{bottom}][ | overlaps a former range ({ov}%)]
-RANGE MATURE | {n} bars | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
-BREAKOUT {UP|DOWN}, {with|against} the impulse | range of {n} bars | {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}] | {strong bar|two bars|impulse}
+NEW RANGE after {an UP|a DOWN} impulse | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T}[ | taps {top}/{bottom}][ | overlaps a former range ({ov}%)]
+RANGE MATURE | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
+BREAKOUT {UP|DOWN}, {with|against} the impulse | range of {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}] | {strong bar|two bars|impulse}
 BREAKOUT {UP|DOWN} FAILED, price is back inside | {Core|Taps|Full} {B} - {T} | close {c}
 PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range of {n} bars, ended {age} ago | close {c}[ | taps {top}/{bottom}]
 EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open      (parked, 7.5)
@@ -607,16 +607,31 @@ EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {ed
 - **Order (D22):** a phone shows only the start of a message, so the market, the event and its direction come first.
 - **With or against the impulse:** "with" means boDir = rDir (a continuation), "against" means a reversal.
 - **No clock times (D22):** Pine knows the exchange's time zone, not the reader's, and a wrong-looking time is worse than none. Lengths are given in bars. {age} is the time from the close of the range's last joined bar to the close of the alert's bar, in minutes below 2 hours, in hours below 2 days, otherwise in days.
+- **Pullback (D23):** how much of the impulse the range has given back (8.5). It comes before the edges, so that it is in the part a phone shows.
 - **Taps:** the `taps` parts are sent while "Show taps" is on. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts.
 - **Former ranges:** one line is sent per range entered on the bar.
 
 ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Reference examples (pixels, at #25, #30 and #59):
 
 ```
-GBPUSD 15m: NEW RANGE after an UP impulse | 12 bars | Core 873 - 1009 | taps 2/2
-GBPUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | Core 873 - 1000 | close 842 | taps 3/2 | strong bar
-GBPUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | Core 154 - 324 | taps 2/1
+GBPUSD 15m: NEW RANGE after an UP impulse | 12 bars | pullback 22% | Core 873 - 1009 | taps 2/2
+GBPUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | pullback 22% | Core 873 - 1000 | close 842 | taps 3/2 | strong bar
+GBPUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | pullback 21% | Core 154 - 324 | taps 2/1
 ```
+
+### 8.5 Pullback
+
+The pullback says how much of its impulse a range has given back (D23). It is computed on the chart side from the per-bar fields (7.3). It changes no edge, no event and no decision whether an alert is sent.
+
+`pull = max(0, rDir * (X - E)) / |X - O|`, shown in whole percent
+
+- **X and O** are the extreme close and the origin of the impulse on the FORMING bar. The engine reuses these fields for the next cycle after a breakout, so the chart side keeps them for the range.
+- **E** is the range's edge on the side of the origin: the active bottom after an up impulse, the active top after a down impulse. The outer level replaces it if it lies further out.
+- **Outer level:** price can trade outside the range for a while and come back without moving the edges. Closes more than tau * V_r beyond E are counted, whatever event their bar has. Once a close is back at or inside E after at least 3 of them, the outer level moves to the most extreme one. Closes less than tau * V_r beyond E neither count nor end the count. The outer level never moves back.
+- **Time:** the message shows the value after the bar. Because of the outer level, it can be higher than the share that the edges alone suggest, and it can exceed 100%.
+- **Left out** if the chart side has not seen the FORMING bar. This happens on requested slots, for a range that formed before the chart's first bar.
+
+**Why a number and not a filter:** the owner calls a range bad if it gives back more than about half of the impulse. The evidence for a limit at 50% is thin (12.7), so the message shows the value and the verdicts on live alerts decide later. **Why at least 3 closes:** the rule was fixed for the test of growing edges (12.7), and the figures there belong to it.
 
 ## 9. Inputs
 
@@ -876,13 +891,14 @@ The native call passes `exportAfter = true`.
 UDTs exist only on the chart side:
 
 - `Snap`: the 27 per-bar fields.
-- `Slot`: on, tf, label, colour, native, requested, notice, lastEvent = 0, rendered = 0, box pool, warnTime, warnSide, marker flags, last event for the table.
+- `Slot`: on, tf, label, colour, native, requested, notice, lastEvent = 0, rendered = 0, box pool, warnTime, warnSide, marker flags, last event for the table, and for the pullback X, O, the outer level and the count of closes beyond it (8.5).
 
 | Function | Responsibility |
 |---|---|
 | resolveSlot | 7.1 |
 | render | state array to boxes, styles, texts and bands (10.1, 6.3), setters only, called on a new version |
 | msgForming, msgMature, msgBreakout, msgFailed, msgEarly | 8.4 |
+| pullStep, pullback | 8.5; the step only reads the slot, so messages and commit share it |
 
 ### 11.8 Per-bar data flow
 
@@ -1447,7 +1463,35 @@ Tested on the same verdicts and not adopted:
 | waiting one more bar after the breakout | skips only 39 of 535 breakouts, and not the false one of that day |
 
 - **Caution:** the rule was found on these verdicts, so they don't prove it. The alerts of the following days are the first independent check.
-- **Open:** the owner wants an excursion that comes back to widen the range (case 9 of the review). This changes the engine and is tested separately.
+- **Case 9** asks for a range that widens when an excursion comes back. The next block tests this.
+
+**Growing edges (D23).** In case 9 price closed below the range for about an hour and came back. The owner expects a new lower edge at that level. Tested rule: after at least 3 closes in a row more than tau * V_r outside, the active edge moves to the most extreme of them as soon as price closes inside again. The rule and the criteria were fixed before the first run. The numbers come from a throwaway model with the 12-bar rule, which counts one unlabelled alert more than the table above.
+
+| Measured | Today | Growing edges |
+|---|---|---|
+| 18 labelled cases: ranges / breakouts | 14 of 18 / 8 of 15 | 13 of 18 / 7 of 15 |
+| 18 labelled cases: unlabelled alerts | 23 | 27 |
+| Live review: alerts of the 6 good ranges | 8 of 8 | 6 of 8 |
+| Live review: alerts of the 11 bad ranges | 2 | 2 |
+| Breakout alerts on 125 charts that end FAILED | 63 of 418 (15.1%) | 81 of 434 (18.7%) |
+| N3 in Core mode: FAILED per 100 bars | 0.12 | 0.17 |
+
+- **Not adopted.** The edge in case 9 moves to the right level, but the alert of case 9 stays, because price closes below the new edge as well. Growing after 1 or 2 closes keeps 5 of the 8 good alerts. The second boundary "Full" already draws the wider zone.
+- **Count:** the 418 breakouts are all breakout alerts, including repeated ones of the same range. They are not comparable with the 342 in the first table of the live review.
+
+**Pullback (D23).** The pullback of 8.5, measured on the same data:
+
+| Breakout alerts | Pullback up to 50% | Above 50% |
+|---|---|---|
+| Live review: alerts of good ranges | 7 (14% to 48%) | 0 |
+| Live review: alerts of bad ranges | 1 (case 17, 32%) | 1 (case 9, 54%) |
+| Labelled breakouts with an alert | 10 (12% to 41%) | 0 |
+| 125 charts: breakout alerts | 366 | 52 |
+| of these, ending FAILED | 56 (15%) | 7 (13%) |
+| of these, price moves as far as the opposite Core edge is away before it reaches that edge (within 100 bars) | 173 of 340 (51%) | 22 of 51 (43%) |
+
+- **Reading:** a limit at 50% would remove the alert of case 9 and no good one, but that is one case, and the gap to the good ranges is small (48% against 54%). The difference between 51% and 43% is about one standard error. Case 17 shows the limits of the number: the owner sees too much pullback there too.
+- **Decision:** the messages show the pullback, and no alert is filtered. A limit is judged again on the verdicts of 50 to 100 live alerts.
 
 **After a failed breakout.** In the sample of the live review, price left the range on the other side first in 43 of 54 cases, where chance would give 36. To check this, a throwaway Pine study ran on the 20 charts of the failure rate above (407,089 bars, without the last 800 bars of each chart). The rules and the criteria were fixed before the first run.
 
@@ -1586,9 +1630,13 @@ The first day of live alerts led to two changes on the chart side (D22). The eng
 - **Message texts** (8.4): the market, the event and its direction come first, "with" or "against the impulse" replaces "continuation" and "reversal", and lengths replace clock times.
 - **Input order:** a study keeps its saved inputs by position. The new input is therefore declared last and shown in the group "Alerts".
 
+## Changes in 0.9.2
+
+The alert messages for new ranges, mature ranges and breakouts name the pullback of the range (8.4, 8.5, D23). The change is on the chart side. The engine, the boxes, the markers, the inputs and the selection of alerts are the same as in 0.9.1.
+
 ## Decisions
 
-Status as of 2026-12-16. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
+Status as of 2026-12-17. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
 
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
 2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12. The measurement on the labelled charts follows after the beta (D21).
@@ -1619,3 +1667,4 @@ Status as of 2026-12-16. "Adopted" means the recommended default is in force and
 20. **D20 Two-bar breakout.** Decided by the owner after the third pass (2026-12-16): the two-bar clause is adopted (4.1). The owner accepts that the range in the lower zone of the reference case now breaks out one bar earlier. The suite rates rise to the trial values of 12.7.
 21. **D21 Beta before the targets are met.** Decided by the owner (2026-12-16): the first release is a beta, although the targets of 12.7 are missed. Its version is 0.9.0. More rules tuned on the same 18 cases would fit those cases, not the market. The README names the measured rates. The targets apply to version 1.0. Labelled sideways stretches (D2) and more cases follow after the beta, from real use.
 22. **D22 Minimum length for alerts, new message texts.** Decided by the owner after the first day of live alerts (2026-12-16): ranges with fewer than 12 joined bars send no alert, and the messages follow 8.4. The number is an input. This is version 0.9.1.
+23. **D23 Pullback in the messages, no growing edges.** Decided by the owner (2026-12-17): the messages show how much of the impulse the range has given back (8.5). Edges that grow after an excursion are tested and not adopted (12.7). A filter on the pullback is open until 50 to 100 live alerts have a verdict. This is version 0.9.2.
