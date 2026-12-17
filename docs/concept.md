@@ -1434,7 +1434,7 @@ H3 therefore needs an exception to D12. The owner granted it in advance, up to t
 | 18 labelled cases: unlabelled alerts | 29 | 22 |
 | Breakouts on 125 charts (56,214 bars, the 18 labelled ones included; throwaway model) that end FAILED | 98 of 536 (18%) | 54 of 342 (16%) |
 
-The 194 breakouts that the rule leaves out fail more often (44, or 23%).
+The 194 breakouts that the rule leaves out failed more often in this sample (44, or 23%). The larger count below doesn't confirm that.
 
 Tested on the same verdicts and not adopted:
 
@@ -1448,6 +1448,21 @@ Tested on the same verdicts and not adopted:
 
 - **Caution:** the rule was found on these verdicts, so they don't prove it. The alerts of the following days are the first independent check.
 - **Open:** the owner wants an excursion that comes back to widen the range (case 9 of the review). This changes the engine and is tested separately.
+
+**After a failed breakout.** In the sample of the live review, price left the range on the other side first in 43 of 54 cases, where chance would give 36. To check this, a throwaway Pine study ran on the 20 charts of the failure rate above (407,089 bars, without the last 800 bars of each chart). The rules and the criteria were fixed before the first run.
+
+- **Trade:** entry at the close of the failed bar, against the failed breakout. The stop is the extreme of the excursion, the target the other Core edge. If one bar touches both, the trade counts as lost.
+- **Chance** is the hit rate of a driftless random walk with the same distances. The placebo trades use the same direction and distances in V, 97 to 397 bars later.
+- **Criteria, all required:** at least 5 points and 2 standard errors above chance, 2 standard errors above the placebo trades, and at least 14 of 20 charts above chance.
+
+| Ranges with at least 12 bars | Trades | Reached | Chance |
+|---|---|---|---|
+| target: the other Core edge (main test) | 660 | 67.3% | 67.2% |
+| target: the other Full edge | 660 | 49.8% | 50.6% |
+| target: as far as the stop | 658 | 49.1% | 50.0% |
+
+- **No effect.** The main test misses every criterion: 0.1 points above chance (standard error 1.7), 0.5 points above the placebo trades (standard error 1.8), 11 of 20 charts above chance. The idea is dropped. Trades with or against the impulse, and shorter ranges, don't differ from chance either.
+- **Failure rate by length:** 804 of 3,864 breakouts from ranges with at least 12 joined bars end FAILED, and 334 of 1,615 from shorter ones (21% each). The 12-bar rule therefore removes about 30% of the breakout alerts, but it doesn't lower the share of failed ones. What speaks for it is only the owner's judgement of the ranges.
 
 ## 13. Milestones
 

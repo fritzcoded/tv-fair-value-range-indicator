@@ -51,8 +51,8 @@ This is an early version (0.9.1). I checked it with the default inputs on 18 cha
 
 [list]
 [*]It found 14 of the 18 ranges with a start within two bars of the marked start. It signalled 8 of the 15 marked breakouts on the marked bar or the bar after. Around each marked range it sent 1.2 extra alerts on average. The sample is small, and most of these charts were also used to improve the rules, so expect weaker results on other charts.
-[*]On 20 other charts, 1,172 of 5,673 breakouts failed, about one in five. This count includes short ranges, which no longer send alerts. In a separate count on 125 charts, 54 of 342 breakouts from ranges with at least 12 bars failed (16%), and 44 of 194 from shorter ones (23%).
-[*]A breakout alert is not a forecast. I followed 10,367 breakouts on 31 charts (15m and 1H). Price reached targets in the breakout direction about as often as a random walk would.
+[*]On 20 other charts, about one breakout in five failed: 804 of 3,864 from ranges with at least 12 bars, and 334 of 1,615 from shorter ones. Alerts only for ranges with at least 12 bars therefore mean fewer alerts, not fewer failed breakouts.
+[*]A breakout alert is not a forecast. I followed 10,367 breakouts on 31 charts (15m and 1H). Price reached targets in the breakout direction about as often as a random walk would. The same is true after a failed breakout (660 cases on 20 charts).
 [*]In choppy markets the script can send alerts where you would see no range.
 [*]Use standard candles or bars. Heikin Ashi, Renko and other non-standard charts are not supported.
 [/list]
