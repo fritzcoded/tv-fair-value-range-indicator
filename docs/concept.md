@@ -462,10 +462,10 @@ N gets at most 2 links, largest ov first. ov is recomputed every bar, and a link
 
 ### 6.3 Display
 
-- One band per link, over the current I, runs from N's start to N's right edge: N's colour, fill 55, dotted 2 px. It follows N while N is FORMING, is hidden while I is empty, and freezes when N ends. A frozen band ends at N's last joined bar and is drawn while O is still in the ledger.
-- Its text is `overlaps {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`.
-- O's border is 2 px wide while N forms.
-- N's text gains `in old value`. N's range forming alert names the link with the larger ov, for requested slots too (per-bar fields 21 and 22).
+- One band per link, over the current I, runs from N's start to N's right edge, in N's colour. It follows N while N is FORMING, is hidden while I is empty, and freezes when N ends. A frozen band ends at N's last joined bar and is drawn while O is still in the ledger.
+- In the detailed view (10.7) the band has fill 55 and a dotted 2 px border, and its text is `overlaps {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`. In the compact view it has fill 78, no border and no text; the tooltip of N's label names the overlap (10.6).
+- O's border is 2 px wide while N forms. In the compact view O is then drawn as a range that price is in again (10.7).
+- In the detailed view N's label gains `in old value`. N's range forming alert names the link with the larger ov, for requested slots too (per-bar fields 21 and 22).
 - Ranges are never merged, so each keeps its own edges and history. A new range in old value usually sits close to the old one, with edges a little shifted, because the market's fair value has moved since then. The link shows that this zone has held price before.
 
 ## 7. Multi-timeframe architecture
@@ -646,7 +646,7 @@ The pullback says how much of its impulse a range has given back (D23). It is co
 | Alert: range forming / breakout / price in former range | bool | on / on / off | alert classes; the early-warning alert is parked (7.5) |
 | Minimum range bars for alerts | int 4 to 300 | 12 | N_alert: shorter ranges send no alert (8.2, D22) |
 | Show status table | bool | on | the status table (10.3) |
-| Show taps | bool | on | tap counts in the box text and the alerts, and a small dot on each tap bar |
+| Show taps | bool | on | tap counts in the range's label and the alerts, and a small dot on each tap bar |
 | Taps for a mature range | int 1 to 10 | 3 | taps needed on each side (1.1) |
 | Alert: range mature | bool | off | alert when a range becomes mature |
 | Breakout alerts: mature ranges only | bool | off | filter for the breakout and failed-breakout alerts (8.2) |
@@ -654,6 +654,15 @@ The pullback says how much of its impulse a range has given back (D23). It is co
 | Second boundary | enum None, Core, Taps, Full | None | outline another pair of edges |
 | Debug mode | bool | off | Data Window, log, debug table, invariant checks |
 | Calculation start | on/off, time | off, 2025-01-01 00:00 UTC | reproducible start |
+| Label size | enum Tiny, Small, Normal | Small | text size of the range labels (10.6) |
+| Past ranges | enum Edge lines, Bands | Edge lines | how an ended range runs on to the right (10.1) |
+| View | enum Compact, Detailed | Compact | amount of text and markers, and the strength of past ranges (10.7) |
+| Table position | enum Top right, Bottom right, Bottom left | Top right | corner of the status table (10.3) |
+| Colours | enum Breakout direction, Timeframe | Breakout direction | colour of ended ranges and breakout markers (10.7) |
+| Up, down, quiet end | three colours | #4CAF50, #EF5350, #9E9E9E | the colours of "Breakout direction" (10.7) |
+| Show POC | bool | on | the point of control line of each range (10.8) |
+
+A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts") and 0.9.3 (the last seven rows above).
 
 K and M are the only rules a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy and persistent data and about as many in fat-tailed data (12.5).
 
@@ -679,42 +688,71 @@ Fixed constants are engine parameters with defaults. The indicator never changes
 
 ### 10.1 Boxes
 
-All boxes use `xloc.bar_time` and the slot colour, with transparency on Pine's 0 to 100 scale. The renderer draws only from the exported state. It reuses a per-slot box pool through setters and hides unused boxes.
+All boxes, lines and labels use `xloc.bar_time`, with transparency on Pine's 0 to 100 scale. Their colour is the range's colour (10.7): the slot colour, or the colour of the way the range ended. The renderer draws only from the exported state. It reuses per-slot pools of boxes, lines and labels through setters and hides the unused ones.
 
-A box whose start lies before the first chart bar has its left edge clamped to the first chart bar's time. TradingView draws and clips such a box, but it places the box text outside the box, at its right edge (P5). The text keeps the true start time.
+A box whose start lies before the first chart bar has its left edge clamped to the first chart bar's time. TradingView draws and clips such a box, but it places a box text outside the box, at its right edge (P5). Labels and lines are clamped in the same way.
 
-| State | Fill | Border | Right edge | Text |
+A range's text is not in its box but in a label (10.6). Only the candidate and, in the detailed view, the overlap band have a box text: tiny, at the top left.
+
+| State | Fill | Border | Right edge | Box text |
 |---|---|---|---|---|
-| candidate | none | dotted 1 px | candidate's last bar | `{TF} candidate, {n} bars` |
-| FORMING | 80 | solid 2 px | last joined bar | `{TF} forming, {n} bars` plus `, taps {top}/{bottom}`, `, mature`, `, migrating up/down`, `, in old value` |
-| PENDING | 80 | dashed 2 px | frozen | `{TF} breakout {up/down}, unconfirmed` |
-| ended, UNTESTED | 88 | solid 1 px | extends right | `{TF}` |
-| ended, TESTED or ACCEPTED | 92 | dashed 1 px | extends right | `{TF}` |
-| ended, CONSUMED | 92 | dotted 1 px | cut | `{TF}` |
+| candidate | none | dotted 1 px | candidate's last bar | detailed view: `{TF} candidate, {n} bars` |
+| FORMING | 80 | solid 2 px | last joined bar | none |
+| PENDING | 80 | dashed 2 px | frozen | none |
+| ended | by relevance and view, see below | by relevance and view | by "Past ranges" | none |
 | second boundary | none | dotted 1 px | as main box | none |
-| overlap band | 55 | dotted 2 px | as forming range; N's last joined bar once N has ended | band text (6.3) |
+| overlap band | 55, compact view 78 | dotted 2 px, compact view none | as forming range; N's last joined bar once N has ended | detailed view: band text (6.3) |
 
-A candidate discarded by RESTART or CANCEL disappears on the next render. Text is tiny, at the top left. The tap parts of the text are shown while "Show taps" is on.
+**Past ranges.** The input "Past ranges" sets how an ended range runs on to the right:
+
+- **Edge lines** (default): the box covers the range's own bars only, from its first bar to its last joined bar. Two lines carry its top and bottom edge on to the right, with the border's style, width and colour. Once the range is CONSUMED, the lines end at the cut time.
+- **Bands:** the box itself extends to the right, or ends at the cut time once the range is CONSUMED.
+
+**Ended ranges in the detailed view** show their relevance by the line style:
+
+| Relevance | Fill | Border and edge lines |
+|---|---|---|
+| UNTESTED | 88 | solid 1 px |
+| TESTED or ACCEPTED | 92 | dashed 1 px |
+| CONSUMED | 92 | dotted 1 px |
+
+**Ended ranges in the compact view** (default) have solid lines only and show their relevance by their strength (10.7):
+
+| Ended range | Line transparency and width | Fill of the box | Fill between the edge lines |
+|---|---|---|---|
+| price is in it again (10.7) | 0, 2 px | 88; with "Bands" 78 | 78 |
+| UNTESTED | 20, 1 px | 88 | 92 |
+| TESTED or ACCEPTED | 72, 1 px | 95 | 95 |
+| CONSUMED | 72, 1 px | 95 | no edge lines |
+
+The fill between the edge lines is a `linefill`; with "Bands" there is none. In both views a range linked by the FORMING current range has 2 px lines (6.3).
+
+A candidate discarded by RESTART or CANCEL disappears on the next render.
 
 ### 10.2 Markers
 
-Each slot has one `plotshape` per marker type. Each is coloured with its `input.color` variable passed directly, plotted on confirmed bars only, and placed on the arrival bar for requested slots.
+Each slot has one `plotshape` per marker type. Each is coloured with `input.color` variables only, plotted on confirmed bars only, and placed on the arrival bar for requested slots. The breakout triangles have the up and the down colour while "Colours" is "Breakout direction" (10.7); every other marker has the slot colour. No marker plot shows a value in the chart's status line.
 
-| Marker | Shape and location |
-|---|---|
-| FORMING | diamond below |
-| BREAKOUT_UP | triangle up below |
-| BREAKOUT_DOWN | triangle down above |
-| FAILED | x-cross above |
-| LEFT, DISSOLVED, STALE | circle above |
-| REENTRY | flag below |
-| early warning (parked, 7.5) | square above |
-| TAP_TOP | small dot above |
-| TAP_BOTTOM | small dot below |
+| Marker | Shape and location | Compact view |
+|---|---|---|
+| FORMING | diamond below | hidden |
+| BREAKOUT_UP | triangle up below | shown |
+| BREAKOUT_DOWN | triangle down above | shown |
+| FAILED | x-cross above | shown |
+| LEFT, DISSOLVED, STALE | circle above | hidden |
+| REENTRY | flag below | shown while "Alert: price in former range" is on |
+| early warning (parked, 7.5) | square above | |
+| TAP_TOP | small dot above | shown |
+| TAP_BOTTOM | small dot below | shown |
+
+The compact view hides the markers whose event the drawing already shows: a new box for FORMING, a box that ends for a quiet end.
 
 ### 10.3 Status table
 
-The status table sits at the top right and is drawn on the last bar while "Show status table" is on. It has one row per slot that is on. Each row shows: timeframe; phase, "warm-up: {k} bars left" or "disabled: {notice}"; active edges; n; last event and its time. The last event leaves out EXCURSION, NOJOIN, DEFER, TAP_TOP and TAP_BOTTOM. The phase, edges and n are those of the last completed slot bar.
+The status table sits in the corner chosen with "Table position" (default top right) and is drawn on the last bar while "Show status table" is on. It has one row per slot that is on. The phase, edges and n are those of the last completed slot bar.
+
+- **Detailed view:** a header row, and per slot: timeframe; phase, "warm-up: {k} bars left" or "disabled: {notice}"; active edges; n; last event and its time. The last event leaves out EXCURSION, NOJOIN, DEFER, TAP_TOP and TAP_BOTTOM.
+- **Compact view:** no header row and three cells per slot: timeframe; phase; `{Boundaries} {bottom} - {top} | {n} bars` while the slot has a range.
 
 ### 10.4 Debug mode
 
@@ -728,8 +766,93 @@ The status table sits at the top right and is drawn on the last bar while "Show 
 | Object | Use | Limit |
 |---|---|---|
 | Boxes | 3 × ((30 + 1) × 4 + 1) = 375 | 500 |
+| Labels | 3 × (30 + 1) = 93: one per range (10.6) | 100 (`max_labels_count`) |
+| Lines | 3 × (30 × 3 + 1) = 273: two edge lines and one POC line per ended range, one POC line for the current range | 300 (`max_lines_count`) |
+| Linefills | 3 × 30 = 90: one per ended range | no setting; all 90 are kept (measured) |
 | Plots | 24 markers (27 with the parked early warning) + 10 Data Window values = 34 calls, only with input colours (a series colour costs two counts). TradingView reports 58 (T6) | 64 |
 | Requests / tables | 3 / 2 (status, debug) | |
+
+### 10.6 Labels
+
+Every range has one label: the current range and each kept ended range. Labels are pooled like the boxes. Hovering over a label shows its tooltip with the range's details, so the chart itself needs little text. "Label size" sets the text size (default Small).
+
+| | Detailed view | Compact view |
+|---|---|---|
+| Position | above the top left corner of the range's box | one corner per slot, so that labels of two timeframes with the same start don't cover each other: slot 1 above the top left corner, slot 2 below the bottom left corner, slot 3 above the top right corner |
+| Colour | the chart's text colour | the range's colour (10.7); transparency 40 for an ended range that price has come back to and is not in now |
+| FORMING | `{TF} forming, {n} bars` plus `, taps {top}/{bottom}`, `, mature`, `, migrating up/down`, `, in old value` | `{n} bars · taps {top}/{bottom}` plus ` · mature` |
+| PENDING | `{TF} breakout {up/down}, unconfirmed` | `breakout {up/down}?` |
+| ended | `{TF}, {n} bars` | `{n} bars · taps {top}/{bottom}` |
+
+The tap parts are shown while "Show taps" is on. A compact label starts with `{TF} · ` when more than one slot is on or a slot is requested.
+
+The tooltip has one fact per line:
+
+1. `{TF} range, {state}`: forming; breakout up or down, unconfirmed; ended by a breakout up or down; ended quietly, with "price left", "dissolved" or "too old".
+2. `{n} bars after an up impulse` or `after a down impulse`.
+3. `{Boundaries} {bottom} - {top}`.
+4. `Taps {top}/{bottom} (top/bottom)`.
+5. `POC {price} (volume rows of {height})`, if the range has a POC (10.8).
+6. For an ended range, by relevance: "Price has not come back" (UNTESTED), "Price has come back" (TESTED), "Price has traded in it again" (ACCEPTED) or "Price has traded through it" (CONSUMED).
+7. Compact view: "Price is in it now" for a range that price is in again (10.7); "Migrating up" or "Migrating down" for a FORMING range; and per link `Overlaps the {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`, as long as the linked range is in the ledger and the two still intersect.
+
+### 10.7 Views and colours
+
+**View.** The compact view is the default. It keeps the chart readable when several ranges and timeframes are shown: short labels, no text in boxes, solid lines only, fewer markers (10.2), a short status table (10.3). The detailed view shows the full texts, the relevance as line styles (10.1) and all markers.
+
+**Strength in the compact view.** What matters now is drawn strongest (10.1):
+
+- **Price is in it again:** an ended range that is not CONSUMED and that either contains the close of the slot's last bar within its active edges or is linked by the FORMING current range. It has full-strength 2 px lines and the strongest fill.
+- **UNTESTED:** strong lines and a light fill. Price has not come back to it yet.
+- **TESTED or ACCEPTED:** faint lines and a very light fill.
+- **CONSUMED:** faint, over its own bars only.
+
+**Colours.** With "Colours" set to "Breakout direction" (default), a range's colour shows how price left it:
+
+| Range | Colour |
+|---|---|
+| candidate, FORMING | slot colour |
+| PENDING, BROKEN | up colour for a breakout up, down colour for a breakout down |
+| LEFT, DISSOLVED, STALE | quiet colour |
+
+The colour applies to the range's box, edge lines, fills, compact label, POC line, second boundary and the bands of its links. The breakout triangles have the up and the down colour. The FAILED cross, the tap dots and the other markers keep the slot colour. With "Colours" set to "Timeframe", everything has the slot colour, as before 0.9.3.
+
+**Status line.** Only Boundaries, K and M appear behind the indicator's name on the chart. The other inputs and the marker plots are hidden there (`display`).
+
+Rationale:
+
+- **Compact by default:** with three slots and ten kept ranges each, full texts and three line styles cover the bars. The details are still one hover away.
+- **Strength, not line style:** a dashed or dotted border needs a legend. Strong against faint reads without one: strong ranges are those price has not dealt with yet, or is dealing with now.
+- **Colour by breakout direction:** the direction in which price left a range is what a trader asks of a past range first. The timeframe is in the label.
+
+### 10.8 Point of control
+
+Every range shows its point of control (POC): the price at which most volume traded among the range's own bars. It is drawn as a dashed 1 px line across the range's own bars, in the range's colour, and named in the tooltip (10.6). It does not run on to the right. In the compact view its transparency is 0 for a range that is UNTESTED or that price is in again, 40 for TESTED and ACCEPTED, and 60 for CONSUMED. "Show POC" switches it off.
+
+The POC is computed on the chart side, from the chart's bars. It changes no edge, event or alert.
+
+```
+bars     the chart bars with open time t, key <= t < end
+         key = open time of the range's first bar, end = close time of its last joined bar
+w        row height = max(tick, V_r / 8 rounded to the tick)
+         V_r of the slot bar on which the chart side first sees the range (its FORMING bar)
+row k    the prices from k * w to (k + 1) * w
+volume   each bar's volume is spread evenly over its high-low span; a bar with high = low
+         counts in its one row; a bar without volume counts 1
+POC      the middle of the row with the most volume, rounded to the tick
+         tie: the row nearest to the middle of the Core, then the lower one
+```
+
+- **Update:** bars are added when a slot bar joins the range (n grows while FORMING), oldest first. So the bars of an excursion count once a later bar has joined, and the bars of a breakout do not. The POC is frozen while the range is PENDING and after it has ended.
+- **Timing:** the step runs in the confirmed execution of a new slot bar, before the renderer. On the live arrival bar of a requested slot, the unconfirmed executions draw the POC of the slot bar before.
+- **Limits:** the chart side keeps the last 5,000 chart bars. A range whose first bar lies before them, or before the first chart bar, has no POC, and neither has a range that would need more than 2,000 rows. POC and row height are kept for the last 256 ranges per slot.
+- **Chart dependence:** a requested slot's POC comes from the chart's finer bars. The same range can therefore have a slightly different POC on a chart of another timeframe. T2 does not cover the POC.
+
+Rationale:
+
+- **The range's own bars:** a session or visible-range profile mixes the range with the impulse before it and the breakout after it. The POC here answers one question: where inside this range did the market trade most.
+- **Rows in V_r:** a row of V_r / 8 needs no setting and works on any instrument. The 11 ranges measured had 23 to 43 rows over the span of their bars.
+- **Approximate on short ranges:** with few bars the profile is flat. On 11 ranges of 9 to 51 bars, the strongest row held 5 to 8% of the volume. Halving or doubling the row height moved the POC by at most a tenth of the Core's height on 7 of them and by up to a quarter on the others.
 
 ## 11. Code architecture
 
@@ -891,12 +1014,14 @@ The native call passes `exportAfter = true`.
 UDTs exist only on the chart side:
 
 - `Snap`: the 27 per-bar fields.
-- `Slot`: on, tf, label, colour, native, requested, notice, lastEvent = 0, rendered = 0, box pool, warnTime, warnSide, marker flags, last event for the table, and for the pullback X, O, the outer level and the count of closes beyond it (8.5).
+- `Slot`: on, tf, label, colour, native, requested, notice, lastEvent = 0, rendered = 0, the pools of boxes, labels, lines and linefills, warnTime, warnSide, marker flags, last event for the table, for the pullback X, O, the outer level and the count of closes beyond it (8.5), and for the POC the volume rows of the current range and the POCs of the last ranges (10.8).
 
 | Function | Responsibility |
 |---|---|
 | resolveSlot | 7.1 |
-| render | state array to boxes, styles, texts and bands (10.1, 6.3), setters only, called on a new version |
+| render | state array to boxes, labels, lines, styles and bands (10.1, 10.6 to 10.8, 6.3), setters only, called on a new version |
+| rangeColor, tag, tip, edgeLine | the range's colour (10.7), its label and tooltip (10.6), one edge or POC line (10.1, 10.8) |
+| pocStep, pocAdd, pocBest, pocOf | 10.8; the step changes the slot and runs before render in the confirmed execution of a new slot bar |
 | msgForming, msgMature, msgBreakout, msgFailed, msgEarly | 8.4 |
 | pullStep, pullback | 8.5; the step only reads the slot, so messages and commit share it |
 
@@ -968,7 +1093,7 @@ UDTs exist only on the chart side:
 | T3 Live equals reload | log a live session, reload, compare | identical except differences caused by documented feed revisions |
 | T4 Start independence | two starts 2,000 bars apart | identical from the first bar at least 100 counted bars after the later start on which both runs are IDLE |
 | T5 Scale invariance | GBPUSD*1000 | same events; edges × 1000 |
-| T6 Load and budget | 3 slots, 30 kept, debug on, longest history | no error; at most 500 boxes and 64 plots reported; time within P7 |
+| T6 Load and budget | 3 slots, 30 kept, debug on, longest history | no error; at most 500 boxes, 100 labels, 300 lines and 64 plots reported; time within P7 |
 | T7 Live alerts | 1m chart with 1m, 5m and 15m slots, one session | each alert once, with the text and suffix of 8.4 |
 | T8 Harness equals document | all of 12.5 and 12.6, including every 12.6.13 row | logs equal; suite rates equal, and any difference is traced to one event |
 | T9 Illiquid symbol | thin stock or future on 1m | V >= 4 ticks; no Core under 2 ticks forms; event rate recorded |
@@ -1634,9 +1759,21 @@ The first day of live alerts led to two changes on the chart side (D22). The eng
 
 The alert messages for new ranges, mature ranges and breakouts name the pullback of the range (8.4, 8.5, D23). The change is on the chart side. The engine, the boxes, the markers, the inputs and the selection of alerts are the same as in 0.9.1.
 
+## Changes in 0.9.3
+
+Three days of live use led to a new display (D24). The change is on the chart side. The engine, the events, the alerts and their texts are the same as in 0.9.2.
+
+- **Labels with tooltips** (10.6): a range's text stands in a label at its box, and the details are in the label's tooltip. Boxes have no text.
+- **Past ranges as edge lines** (10.1): an ended range is filled over its own bars, and two lines carry its edges on to the right. "Bands" keeps the former look.
+- **Compact view** (10.7): the default. Short labels, solid lines, strength by relevance, fewer markers (10.2), a short status table whose corner can be chosen (10.3), and a short status line.
+- **Colours by breakout direction** (10.7): the default. "Timeframe" keeps the former colours.
+- **Point of control** (10.8): a dashed line per range.
+- **Former look:** View "Detailed", Colours "Timeframe", Past ranges "Bands" and "Show POC" off give the boxes of 0.9.2, with the texts in labels.
+- **Input order:** the new inputs are declared last and shown in the group "Display".
+
 ## Decisions
 
-Status as of 2026-12-17. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
+Status as of 2026-12-19. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
 
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
 2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12. The measurement on the labelled charts follows after the beta (D21).
@@ -1668,3 +1805,4 @@ Status as of 2026-12-17. "Adopted" means the recommended default is in force and
 21. **D21 Beta before the targets are met.** Decided by the owner (2026-12-16): the first release is a beta, although the targets of 12.7 are missed. Its version is 0.9.0. More rules tuned on the same 18 cases would fit those cases, not the market. The README names the measured rates. The targets apply to version 1.0. Labelled sideways stretches (D2) and more cases follow after the beta, from real use.
 22. **D22 Minimum length for alerts, new message texts.** Decided by the owner after the first day of live alerts (2026-12-16): ranges with fewer than 12 joined bars send no alert, and the messages follow 8.4. The number is an input. This is version 0.9.1.
 23. **D23 Pullback in the messages, no growing edges.** Decided by the owner (2026-12-17): the messages show how much of the impulse the range has given back (8.5). Edges that grow after an excursion are tested and not adopted (12.7). A filter on the pullback is open until 50 to 100 live alerts have a verdict. This is version 0.9.2.
+24. **D24 New display.** Decided by the owner after three days of live use (2026-12-19): labels with tooltips, edge lines for past ranges, a compact view and colours by breakout direction as the defaults, and a POC line per range (10.1, 10.6 to 10.8). A chart with several ranges was too full to read, and dashed and dotted borders needed an explanation. No rule of the engine changes. This is version 0.9.3.
