@@ -56,10 +56,10 @@ Every decision is made on a closed bar, without looking ahead. Four things to kn
 
 [b]Limitations[/b]
 
-I checked version 1.0 with the default inputs on 18 charts on which the range had been marked or confirmed by hand: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day.
+I checked version 1.0 with the default inputs on 26 charts on which the range had been marked or confirmed by hand: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. 18 of them were known while the rules were made, 8 were marked after the rules were final.
 
 [list]
-[*]It found 14 of the 18 ranges with a start within two bars of the marked start. It signalled 7 of the 15 marked breakouts on the marked bar or the bar after. Around each marked range it sent 2.1 extra alerts on average. The sample is small, and most of these charts were also used to improve the rules, so expect weaker results on other charts.
+[*]On the 18 known charts it found 14 of the 18 ranges with a start within two bars of the marked start, and it signalled 7 of the 15 marked breakouts on the marked bar or the bar after. On the 8 new charts it found 4 of the 8 ranges and 3 of the 5 breakouts. Around each marked range it sent 2.1 and 2.8 extra alerts on average. The sample is small, so expect results like those on the new charts rather than on the known ones.
 [*]About one breakout in three fails. On 24 other charts (15 minutes, 21 currency pairs and 3 stock indices), 1,801 of 5,311 breakouts with an alert closed back inside within five bars. In the hour after 17:00 New York it was 283 of 407.
 [*]A large pullback is not proven to be a bad sign. On 125 charts, price moved as far as the other side of the range was away in 22 of 51 cases (43%) with a pullback above 50%, and in 173 of 340 (51%) with less. Chance can explain the difference.
 [*]A breakout alert is not a forecast. With the rules of version 0.9, I followed 10,367 breakouts on 31 charts (15m and 1H). Price reached targets in the breakout direction about as often as a random walk would. The same is true after a failed breakout (660 cases on 20 charts).

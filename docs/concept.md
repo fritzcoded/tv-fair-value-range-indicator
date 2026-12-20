@@ -1827,6 +1827,45 @@ The 18 labelled cases, measured again in TradingView with the same tool for both
 - **Core height:** 90% of the ranges are at most 3.6 V_r tall, the tallest is 14.0 V_r.
 - **No prediction:** nothing here says which way price goes after a breakout. The study above ("What follows a breakout") still applies: a breakout reports an event.
 
+**Fourth pass (D32).** After the release the owner asked for 10 of the 15 labelled breakouts; 1.0 finds 7. Two rules reached this on the 18 known cases. They were measured with the throwaway model, which gives the same result as TradingView on each of the 18 cases, for 0.9.3 and for 1.0:
+
+| # | Change | Definition |
+|---|---|---|
+| H4 | Earlier start | When a range forms, its first bar moves back to the first candidate of the same impulse that lasted at least 2 bars before a restart. These bars join backwards by the acceptance zone of 3.4, and the Core and Full are updated as they join. Moves outside of up to 3 bars are skipped. |
+| H5 | A fourth breakout clause (4.1), the three-bar move | Three closes in a row outward, together at least 2.0 V_r, the last one at least 2.0 V_r beyond the active edge; each bar passes the gap guard. |
+
+| Measured | 1.0 | 1.0 with H4 and H5 |
+|---|---|---|
+| 18 labelled cases: ranges / breakouts | 14 of 18 / 7 of 15 | 15 of 18 / 10 of 15 |
+| 18 labelled cases: unlabelled alerts, default inputs / with failed breakouts | 37 / 45 | 37 / 45 |
+| 24 charts of 1.0: breakouts with an alert | 5,311 | 6,444 |
+| of these, failed | 33.9% | 32.2% |
+| NEW RANGE and BREAKOUT messages per chart and day, 12-bar rule | 2.12 | 2.45 |
+| N2 (Core): events with an alert per 100 bars | 1.81 | 2.17 |
+
+- **On the known cases:** cases 3, 8 and 12 are gained, the range of case 15 is lost. The reference day keeps its breakouts at #7 and #30.
+- **Why a new test:** both rules were shaped on these 18 cases, so these numbers prove nothing (D21). Looser values found at most 11 of 15 and added up to 64% more messages.
+- **Criteria, fixed before any new bars were looked at:** on the new confirmed cases alone, H4 and H5 together find at least one more labelled breakout than 1.0.0 and lose none, detect no fewer labelled ranges, and send no more unlabelled alerts in total (default inputs). Each rule is also measured alone. If neither changes any new case, the test counts as failed. No value is changed on the new cases.
+- **Selection:** by a script, from 109 charts that had never been on a review page and are not among the 24 charts, without running the indicator on them:
+  - The impulse has 3 to 6 bars and at least 5 median true ranges, its closes move in a nearly straight line (efficiency at least 0.75), and no single bar makes more than 60% of it.
+  - At least 12 closes follow in a box no higher than 60% of the impulse and 6 units, with a pullback of at most 50%, and then a close clearly outside.
+  - 20 cases, 4 per market class and at most 5 per timeframe.
+- **Labels:** the review page shows the proposed impulse. The owner sets the range and the breakout bar without a proposal.
+
+**Result of the fourth pass.** The owner confirmed 8 of the 20 new cases and rejected 12, all because the impulse is too weak. In all four passes, 29 of the 32 rejected cases have this reason. The set has 26 confirmed cases, 20 of them with a breakout. On the 8 new cases (5 with a breakout), 0.9.3 and 1.0.0 were measured in TradingView. The two rules were measured with the model, which matches TradingView on each new case for both versions:
+
+| Measured | 0.9.3 | 1.0.0 | 1.0.0 with H4 and H5 | H4 alone | H5 alone |
+|---|---|---|---|---|---|
+| Ranges detected | 4 of 8 | 4 of 8 | 4 of 8 | 4 of 8 | 4 of 8 |
+| Breakouts | 3 of 5 | 3 of 5 | 3 of 5 | 3 of 5 | 3 of 5 |
+| Unlabelled alerts, default inputs | 21 | 22 | 25 | 22 | 25 |
+| Unlabelled alerts with failed breakouts | 21 | 28 | 31 | 28 | 31 |
+
+- **Verdict:** H4 changes no new case. H5 finds no breakout more and adds three unlabelled alerts in case 19. The first and the third criterion fail, so neither rule is adopted (D32). The gain on the 18 known cases came from fitting to them.
+- **Misses of 1.0.0:** as in the third pass, mostly the range start. In cases 24 to 26 the range starts 5 to 11 bars late; in case 26 the breakout alert still comes on the labelled bar. In case 20 no range forms. [The case file](../tests/cases/calibration.md) has the results per case.
+- **Blind rates:** no rule of 1.0 was fitted to these 8 cases. On them 1.0.0 detects half of the ranges and 3 of 5 breakouts, with 2.8 unlabelled alerts per case. Five breakouts are too few for a reliable share.
+- **All 26 cases, 1.0.0:** 18 of 26 ranges (69%), 10 of 20 breakouts (50%), 2.3 unlabelled alerts per case (59 in total; 73 with failed breakouts).
+
 ## 13. Milestones
 
 | Milestone | Scope | Exit criteria |
@@ -1852,7 +1891,7 @@ The exit criteria of M1 to M8 name the bars and events of their time. The curren
 
 | Risk | Mitigation |
 |---|---|
-| Calibration rests on few cases: one digitised chart and 18 labelled cases, most of which were also used to find the rule changes of M8 | the README names the measured rates (D21, D25); more labelled cases with sideways stretches after 1.0; only K and M are inputs |
+| Calibration rests on few cases: one digitised chart and 26 labelled cases. 18 of them were known when the rules were chosen; on the 8 others, 1.0 detects half of the ranges (12.7) | the README names the measured rates (D21, D25); more labelled cases with sideways stretches after 1.0; only K and M are inputs |
 | The rules of 1.0 come from the owner's use of a trial version, not from a blind test. More breakouts are signalled, and a larger share of them fails (12.7) | measured rates in the README; failed breakouts send no message by default (D30) |
 | A slow, wide grind pulls the edge along: each swing beyond the edge that comes back moves it (S4, 3.8) | none yet; in 24 markets the Core is at most 3.6 V_r tall in 90% of the ranges and at most 14.0 V_r (12.7) |
 | Narrow margins: only M = 6 keeps all alert bars; #63 joins by 0.07 V; the breakout bar holds only for coverage shares of 0.25 to 0.35 | track in calibration; do not expose as inputs |
@@ -1988,6 +2027,10 @@ Between 0.9.3 and 1.0 the owner used a trial version with more rules, next to th
 
 Tried in the trial version and left out of 1.0: alerts only on certain days by the shape of the day's profile, and a machine-readable alert format (D9).
 
+## Changes after 1.0
+
+- **Calibration** (12.7, D32): 8 more labelled cases, the first ones labelled after the rules of 1.0 were chosen. Two rules for more breakouts (H4, H5) were tested on them and dropped. No rule changes.
+
 ## Decisions
 
 Status as of 2026-12-20. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -2006,7 +2049,7 @@ Status as of 2026-12-20. "Adopted" means the recommended default is in force and
     - The bar times are recorded in the reference case file (11.1), and more than 120 bars before #1 are available on the chart.
     - The real V is about 102 px. The harness keeps V fixed at 67 px.
     - Since M3a the lower zone is a range on the real chart. It breaks out at #7 (at #8 before the two-bar clause, D20), not at #6, so 12.6.10 stays illustrative (reference case file).
-11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before version 1.0 (D21). 18 cases are confirmed so far, without sideways stretches. The 17 verdicts of the live review (12.7) are a separate set, because they judge ranges that the indicator had proposed.
+11. **D11 Labelled cases.** Decided: candidate cases are proposed from TradingView charts and confirmed or corrected by the project owner. 20 to 30 cases across markets and timeframes, including sideways stretches, are needed before version 1.0 (D21). 26 cases are confirmed so far, without sideways stretches; 8 of them were labelled after version 1.0 (12.7). The 17 verdicts of the live review (12.7) are a separate set, because they judge ranges that the indicator had proposed.
 12. **D12 Quiet continuation.** Adopted after the owner's review of M3: a range that ends LEFT on the side of its impulse keeps the cycle alive (4.4). It closes a detection gap on the real chart and raises the suite rates slightly: breakouts from 0.47 to 0.48 (N2) and from 0.58 to 0.61 (N3) per 100 bars, failed breakouts from 0.18 to 0.19 (N2). The new rates became the ceilings of 12.5. D18 and D20 later added exceptions.
 13. **D13 Taps.** Adopted after the owner's review of M3:
     - Taps are counted per side and shown; the number of taps for a mature range is an input (default 3 per side).
@@ -2030,3 +2073,4 @@ Status as of 2026-12-20. "Adopted" means the recommended default is in force and
 29. **D29 Reopening.** Decided by the owner during the trial: a confirmed breakout that comes back within 24 bars, from at most 2 V_r away and with two closes inside, continues the old range.
 30. **D30 Fewer messages by default.** Decided by the owner during the trial and for 1.0: failed breakouts are not sent unless their switch is on. The switch for the first 6 hours of the trading day is off by default, because it suits forex traders who don't want messages at night, not everyone.
 31. **D31 Name.** Decided by the owner (2026-12-20): "Impulse Fair Value Range" on TradingView, short title FVR. "Fair Value Range" alone is close to names of other scripts.
+32. **D32 Fourth pass.** Decided by the owner (2026-12-20): two rules that find 10 of the 15 labelled breakouts on the known cases (H4, H5 in 12.7) are first tested on new cases, by criteria fixed in advance. On the 8 confirmed new cases they find no breakout more and send more alerts, so neither is adopted. Version 1.0.0 stays as it is.
