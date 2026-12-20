@@ -2,14 +2,14 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
 // distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// Fair Value Range (FVR)
+// Impulse Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 0.9.3 (beta). The README lists the known limits.
-indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 100, max_lines_count = 300)
+// Version: 1.0.0. The README lists the known limits.
+indicator("Impulse Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 300)
 
 // ==== ENGINE BEGIN ====
-// Everything between the ENGINE markers is copied verbatim into tests/harness/fvr_harness.pine.
+// Everything between the ENGINE markers is copied verbatim into both files in tests/harness/.
 
 // ---- Engine constants (concept §9) ----
 int   FVR_V_MIN_BARS      = 20      // V is defined once 20 counted bars have closed (§1.2)
@@ -20,7 +20,7 @@ float FVR_TAU             = 0.25    // buffer in units of V or V_r (§1.2)
 float FVR_RESTART         = 0.75    // a close this many V beyond X restarts a candidate (§3.2)
 int   FVR_IMPULSE_WINDOW  = 8       // longest impulse window in bars (§2.1)
 float FVR_IMPULSE_EFF     = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
-float FVR_CANCEL          = 0.5     // retracement share that cancels an impulse or candidate (§3.2)
+float FVR_CANCEL          = 0.55    // retracement share that cancels an impulse or candidate (§3.2)
 float FVR_FORM_EFF        = 0.5     // highest candidate efficiency that can form (§3.2)
 int   FVR_MIN_CROSS       = 2       // midline crossings needed to form (§3.2)
 float FVR_MIN_CORE_TICKS  = 2.0     // a Core must be at least 2 ticks tall to form (§3.2)
@@ -34,13 +34,15 @@ float FVR_TWO_BAR_MOVE    = 2.0     // two-bar breakout: both moves together at 
 float FVR_TWO_BAR_DIST    = 1.5     // ... and the close at least 1.5 V_r beyond the edge (§4.1)
 float FVR_GAP_OPEN        = 0.5     // gap guard: an opening gap above 0.5 V_r ... (§4.1)
 float FVR_GAP_BODY        = 1.0     // ... needs a body of at least 1.0 V_r (§4.1)
-int   FVR_PENDING_BARS    = 3       // a breakout is confirmed after 3 bars (§4.3)
-int   FVR_EXIT_BARS       = 8       // exit window after a strong-bar or two-bar breakout (§3.2)
+int   FVR_PENDING_BARS    = 5       // a breakout is confirmed after 5 bars (§4.3)
 int   FVR_MAX_JOINED      = 300     // a range is STALE at 300 joined bars ... (§3.2)
 int   FVR_MAX_AGE         = 600     // ... or 600 slot bars (§3.2)
 float FVR_TAP_BAND        = 0.25    // tap band: the outer quarter of the tap envelope (§3.7)
 float FVR_OV_MIN          = 0.3     // overlap share that links a forming range to an ended one (§6.2)
 int   FVR_MAX_LINKS       = 2       // links per range (§6.2)
+int   FVR_ZONE_BARS       = 3       // a move outside with at most this many closes moves the drawn zone's edge (§3.9)
+int   FVR_REOPEN_BARS     = 24      // a range can reopen within this many bars of its breakout bar (§4.5)
+float FVR_REOPEN_FAR      = 2.0     // no reopening once a close lay more than this many V_r beyond the edge (§4.5)
 
 // ---- Codes (concept §11.3) ----
 int FVR_PH_WARMUP    = 0
@@ -48,7 +50,6 @@ int FVR_PH_IDLE      = 1
 int FVR_PH_IMPULSE   = 2
 int FVR_PH_CANDIDATE = 3
 int FVR_PH_FORMING   = 4
-int FVR_PH_EXIT      = 5
 int FVR_ST_NONE       = 0
 int FVR_ST_FORMING    = 1
 int FVR_ST_PENDING    = 2
@@ -79,6 +80,8 @@ int FVR_EV_LINK          = 524288
 int FVR_EV_EXPIRED       = 1048576
 int FVR_EV_TAP_TOP       = 2097152
 int FVR_EV_TAP_BOTTOM    = 4194304
+int FVR_EV_REOPEN        = 8388608
+int FVR_EV_MOVED         = 16777216
 int FVR_SHIFT_MIG_UP   = 16
 int FVR_SHIFT_MIG_DOWN = 32
 int FVR_SHIFT_OTHER    = 64
@@ -90,7 +93,7 @@ int FVR_REL_TESTED   = 1
 int FVR_REL_ACCEPTED = 2
 int FVR_REL_CONSUMED = 3
 
-// State array layout (§7.3): a 12-float header, 28 floats per range record, then the debug tail.
+// State array layout (§7.3): a 12-float header, 28 floats per range record, one reserved float, then the tap points.
 int FVR_HEADER_SIZE = 12
 int FVR_RECORD_SIZE = 28
 // Record layout (§7.3): offsets within one record.
@@ -128,7 +131,11 @@ int FVR_TP_COUNT = 2    // tap count
 int FVR_TP_ARMED = 4    // 1 if the next visit of the band starts a tap
 int FVR_TP_LEVEL = 6    // most extreme close of the running tap
 int FVR_TP_PEND  = 8    // pending level: a completed tap beyond the edge that has no partner yet
-// Debug vector (field 25) positions.
+int FVR_TP_LAST  = 10   // zone taps only (12 floats): the index of the side's last tap point
+// Tap point (§3.7): side (+1 top, -1 bottom), the open time and the close of the bar with the tap's most extreme
+// close, and that bar's high (top) or low (bottom).
+int FVR_PT_SIZE = 4
+// Debug vector (field 31) positions.
 int FVR_DBG_COUNTED   = 0
 int FVR_DBG_CNT       = 1
 int FVR_DBG_TR        = 2
@@ -451,6 +458,142 @@ fvrTapFailed(array<float> tp, int side, float level) =>
         array.set(tp, FVR_TP_LEVEL + i, na(old) ? level : side > 0 ? math.max(old, level) : math.min(old, level))
     started
 
+// @function The counted taps of one side (concept §3.7): the visits after which the market turned. Either the close came
+// back to the midline or beyond, or price left the range on the other side. A visit that is still running, or that led
+// out of the range on its own side, does not count.
+// @param tp The tap state (layout FVR_TP_*). It is only read.
+// @param i 1 for the top, 0 for the bottom.
+// @param out The side on which price has left the range (a breakout, also an unconfirmed one, or a quiet exit): +1 top,
+// -1 bottom, 0 none.
+// @returns The count.
+fvrTapTurns(array<float> tp, int i, int out) =>
+    bool running = array.get(tp, FVR_TP_ARMED + i) <= 0
+    bool turned = out != 0 and (out > 0) != (i == 1)
+    array.get(tp, FVR_TP_COUNT + i) - (running and not turned ? 1 : 0)
+
+// @function Adds a move outside the range that came back to the returned moves of its side (concept §3.8), and gives the level
+// that two such moves have reached: the second-furthest of the furthest closes of all returned moves on that side.
+// @param ret The returned moves, 8 floats: per side the furthest close of all returned moves, the wick of its bar, the
+// second-furthest and the wick of its bar; the top side first, then the bottom side; na where there is none. Changed in place.
+// @param side 1 for a move above the range, -1 for a move below it.
+// @param far The move's furthest close.
+// @param wick The high (above) or the low (below) of the bar with that close.
+// @returns [level, wick]: the level and the wick of its bar; both na while the side has only one returned move.
+fvrReturnAdd(array<float> ret, int side, float far, float wick) =>
+    int b = side > 0 ? 0 : 4
+    float f1 = array.get(ret, b)
+    float f2 = array.get(ret, b + 2)
+    if na(f1) or (side > 0 ? far > f1 : far < f1)
+        array.set(ret, b + 2, f1)
+        array.set(ret, b + 3, array.get(ret, b + 1))
+        array.set(ret, b, far)
+        array.set(ret, b + 1, wick)
+    else if na(f2) or (side > 0 ? far > f2 : far < f2)
+        array.set(ret, b + 2, far)
+        array.set(ret, b + 3, wick)
+    [array.get(ret, b + 2), array.get(ret, b + 3)]
+
+// @function One close of the drawn zone (concept §3.9): it joins the running move outside the zone, or ends that move. A
+// move that ends with at most FVR_ZONE_BARS closes and without a breakout moves the zone's edge to its furthest close.
+// @param c The close.
+// @param aB The range's active bottom edge.
+// @param aT The range's active top edge.
+// @param vR The range unit V_r.
+// @param zB The zone's bottom level before the close; na if there is none.
+// @param zT The zone's top level before the close; na if there is none.
+// @param side The side of the running move before the close: 1 above, -1 below, 0 none.
+// @param n The closes of that move.
+// @param far The furthest of these closes.
+// @param bo Whether a breakout was announced during that move.
+// @returns [zB, zT, side, n, far, bo] after the close.
+fvrZoneClose(float c, float aB, float aT, float vR, float zB, float zT, int side, int n, float far, bool bo) =>
+    float b = zB
+    float t = zT
+    int sd = side
+    int cnt = n
+    float fr = far
+    bool brk = bo
+    float bE = na(b) ? aB : math.min(aB, b)
+    float tE = na(t) ? aT : math.max(aT, t)
+    int out = c > tE + FVR_TAU * vR ? 1 : c < bE - FVR_TAU * vR ? -1 : 0
+    if out != 0
+        if out != sd
+            sd := out
+            cnt := 0
+            fr := c
+            brk := false
+        cnt += 1
+        fr := out > 0 ? math.max(fr, c) : math.min(fr, c)
+    else if c >= bE and c <= tE and sd != 0
+        if cnt <= FVR_ZONE_BARS and not brk
+            if sd > 0
+                t := fr
+            else
+                b := fr
+        sd := 0
+        cnt := 0
+        fr := na
+        brk := false
+    [b, t, sd, cnt, fr, brk]
+
+// @function Counts the taps of the current range against its drawn zone (concept §3.7): steps the range's closes from
+// entry `from` on through the visit rules, with the zone as a fixed envelope, and keeps the tap points in step.
+// A tap that starts gets a new point; a running tap whose level moves gets its point moved to the bar of the new level.
+// @param zt The zone tap state (layout FVR_TP_* plus FVR_TP_LAST, 12 floats); its edges hold the zone. Changed in place.
+// @param pts The tap points of the current range, FVR_PT_SIZE floats each, in the order the taps started. Changed in place.
+// @param q The range's closes: open time, close, high and low per entry (FVR_PT_SIZE floats). It is only read.
+// @param from The first entry to step.
+// @returns The number of entries stepped so far, i.e. the entries in q.
+fvrZoneTaps(array<float> zt, array<float> pts, array<float> q, int from) =>
+    float eB = array.get(zt, FVR_TP_EDGE)
+    float eT = array.get(zt, FVR_TP_EDGE + 1)
+    float w = FVR_TAP_BAND * (eT - eB)
+    float mid = (eB + eT) / 2
+    int nq = array.size(q) / FVR_PT_SIZE
+    if from < nq
+        for j = from to nq - 1
+            float t = array.get(q, j * FVR_PT_SIZE)
+            float c = array.get(q, j * FVR_PT_SIZE + 1)
+            for i = 0 to 1
+                int side = i == 1 ? 1 : -1
+                float n0 = array.get(zt, FVR_TP_COUNT + i)
+                float lv0 = array.get(zt, FVR_TP_LEVEL + i)
+                // A negative pairing tolerance keeps the edges fixed.
+                fvrTapSide(zt, side, c, w, mid, -1.0)
+                float lv = array.get(zt, FVR_TP_LEVEL + i)
+                float wick = array.get(q, j * FVR_PT_SIZE + (i == 1 ? 2 : 3))
+                if array.get(zt, FVR_TP_COUNT + i) > n0
+                    array.set(zt, FVR_TP_LAST + i, array.size(pts))
+                    array.push(pts, float(side))
+                    array.push(pts, t)
+                    array.push(pts, lv)
+                    array.push(pts, wick)
+                else if array.get(zt, FVR_TP_ARMED + i) <= 0 and not na(lv0) and lv != lv0
+                    int at = int(array.get(zt, FVR_TP_LAST + i))
+                    array.set(pts, at + 1, t)
+                    array.set(pts, at + 2, lv)
+                    array.set(pts, at + 3, wick)
+    nq
+
+// @function Drops the tap points of ranges that are no longer in the ledger (concept §7.3).
+// @param ledTaps The tap points of the ended ranges: per entry the range's key and one tap point. Changed in place.
+// @param led The ledger, FVR_RECORD_SIZE floats per ended range. It is only read.
+fvrTapPrune(array<float> ledTaps, array<float> led) =>
+    int nLed = array.size(led) / FVR_RECORD_SIZE
+    int ne = array.size(ledTaps) / (1 + FVR_PT_SIZE)
+    if ne > 0
+        for e = ne - 1 to 0
+            float key = array.get(ledTaps, e * (1 + FVR_PT_SIZE))
+            bool kept = false
+            if nLed > 0
+                for i = 0 to nLed - 1
+                    if array.get(led, i * FVR_RECORD_SIZE + FVR_RC_KEY) == key
+                        kept := true
+                        break
+            if not kept
+                for j = 1 to 1 + FVR_PT_SIZE
+                    array.remove(ledTaps, e * (1 + FVR_PT_SIZE))
+
 // @function Builds one range record of the state array and the ledger (concept §5.2, §7.3). Relevance and insideRun
 // start empty; the cut and re-entry times are na.
 // @param rKey The range's key (open time of its first bar).
@@ -469,15 +612,18 @@ fvrTapFailed(array<float> tp, int side, float level) =>
 // @param finalIdx The slot bar index of its end bar; na for the current range.
 // @param accIdx The slot bar index of its last acceptance event; na for the current range.
 // @param seen The sides seen since the end: 1 up, 2 down, 3 both.
-// @param tp The tap state (layout FVR_TP_*). It is only read.
+// @param tp The tap state (layout FVR_TP_*): the tap envelope. It is only read.
+// @param zt The zone tap state: the tap counts. It is only read.
 // @param links The range's links: key and ov per link, larger ov first (§6.2). It is only read.
 // @returns The record, FVR_RECORD_SIZE floats.
-fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, array<float> tp, array<float> links) =>
+fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, array<float> tp, array<float> zt, array<float> links) =>
     int nL = array.size(links)
-    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), nL >= 2 ? array.get(links, 0) : na, nL >= 2 ? array.get(links, 1) : na, nL >= 4 ? array.get(links, 2) : na, nL >= 4 ? array.get(links, 3) : na, array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), array.get(tp, FVR_TP_COUNT + 1), array.get(tp, FVR_TP_COUNT), float(na))
+    int outSide = rStatus == FVR_ST_PENDING ? rBoDir : seen == 1 ? 1 : seen == 2 ? -1 : 0
+    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), nL >= 2 ? array.get(links, 0) : na, nL >= 2 ? array.get(links, 1) : na, nL >= 4 ? array.get(links, 2) : na, nL >= 4 ? array.get(links, 3) : na, array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), fvrTapTurns(zt, 1, outSide), fvrTapTurns(zt, 0, outSide), float(na))
 
 // @function Packs the state array of §7.3: the header, the current range while FORMING or PENDING, the ledger (oldest end
-// first) and the debug tail.
+// first), one reserved float and the tap points: their number, then per point the range's key and the point (the current
+// range's points first, then those of the ledger).
 // @param version The open time of the last processed slot bar.
 // @param phase The slot phase.
 // @param d The impulse direction.
@@ -503,18 +649,30 @@ fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, fl
 // @param rN The joined bar count.
 // @param rShift The last shift code.
 // @param tp The tap state (layout FVR_TP_*). It is only read.
+// @param zt The zone tap state. It is only read.
 // @param links The current range's links: key and ov per link (§6.2). It is only read.
 // @param led The ledger, FVR_RECORD_SIZE floats per ended range. It is only read.
+// @param pts The tap points of the current range, FVR_PT_SIZE floats each. It is only read.
+// @param ledTaps The tap points of the ended ranges: per entry the range's key and one tap point. It is only read.
 // @returns The state array.
-fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, array<float> tp, array<float> links, array<float> led) =>
+fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, array<float> tp, array<float> zt, array<float> links, array<float> led, array<float> pts, array<float> ledTaps) =>
     bool hasRange = rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
     int nLed = array.size(led) / FVR_RECORD_SIZE
     array<float> st = array.from(float(version), float(phase), float(d), x, org, float(kStart), float(kEnd), kLo, kHi, float(kN), float(warm), float((hasRange ? 1 : 0) + nLed))
     if hasRange
-        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, links))
+        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, zt, links))
     array.concat(st, led)
-    // Debug tail: one reserved float, always 0 (§7.3).
+    // One reserved float, always 0 (§7.3).
     array.push(st, 0.0)
+    // The tap points.
+    int nCur = hasRange ? array.size(pts) / FVR_PT_SIZE : 0
+    array.push(st, float(nCur + array.size(ledTaps) / (1 + FVR_PT_SIZE)))
+    if nCur > 0
+        for j = 0 to nCur - 1
+            array.push(st, float(rKey))
+            for q = 0 to FVR_PT_SIZE - 1
+                array.push(st, array.get(pts, j * FVR_PT_SIZE + q))
+    array.concat(st, ledTaps)
     st
 
 // @function The frozen active edges of a range record (concept §1.1).
@@ -661,8 +819,8 @@ fvrPrune(array<float> led, int nKeep, int idx, int horizon) =>
 
 // ---- Engine (concept §11.5) ----
 // @function The engine of one timeframe slot (concept §11.5): a deterministic state machine over the slot's confirmed bars.
-// M5 scope: sections 1 to 6 (units, impulses, candidates, forming, taps, breakouts, pending, quiet endings, the
-// ledger of ended ranges with relevance and retention, and overlap links).
+// It covers sections 1 to 6: units, impulses, candidates, forming, returned moves, the drawn zone, taps, breakouts,
+// pending, quiet endings, reopening, the ledger of ended ranges with relevance and retention, and overlap links.
 // Call it unconditionally on every bar of its slot. barstate flags decide only when the state is exported.
 // @param o The slot bar's open.
 // @param h The slot bar's high.
@@ -681,8 +839,8 @@ fvrPrune(array<float> led, int nKeep, int idx, int horizon) =>
 // @param exportAfter true for the native call (state after the bar), false for request sites (state after t-1).
 // @param exportAll Harness only: export the state after every bar.
 // @param reset Harness only: reinitialise all state on this bar.
-// @returns The 28 per-bar fields of §7.3 and the debug vector (field 29). On the bar a range ends, the range fields
-// show that range with its final status; from the next bar on they are empty, and the range is in the ledger.
+// @returns The 30 fields of §7.3 and the debug vector (field 31). On the bar a range ends, the range fields show that
+// range with its final status; from the next bar on they are empty, and the range is in the ledger.
 fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, float k, int bounds, int startTime, float tick, float vFixed, int nKeep, int horizon, bool exportAfter, bool exportAll, bool reset) =>
     // State: var scalars and var arrays only (§11.5).
     var int cnt = 0
@@ -692,7 +850,6 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int d = 0
     var float x = na
     var float org = na
-    var int exN = 0
     // Candidate
     var int kStart = na
     var int kEnd = na
@@ -704,6 +861,10 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var float kLo = na
     var float kHi = na
     var array<float> kCl = array.new<float>()
+    // The open time, high and low of each candidate bar, for the tap points (§3.7).
+    var array<float> kTm = array.new<float>()
+    var array<float> kHh = array.new<float>()
+    var array<float> kLl = array.new<float>()
     var array<float> kBLo = array.new<float>()
     var array<float> kBHi = array.new<float>()
     var array<float> kTr = array.new<float>()
@@ -740,6 +901,26 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Taps (§3.7): the tap state, and the most extreme close of a pending breakout.
     var array<float> tp = array.from(float(na), float(na), 0.0, 0.0, 1.0, 1.0, float(na), float(na), float(na), float(na))
     var float rBoX = na
+    // The tap points of the current range (FVR_PT_SIZE floats each, in the order the taps started), the open
+    // time and the wick of the bar with rBoX, and the tap points of the ended ranges in the ledger (per entry the range's
+    // key and one tap point).
+    var array<float> rTaps = array.new<float>()
+    var int rBoXT = na
+    var float rBoXW = na
+    var array<float> ledTaps = array.new<float>()
+    // The drawn zone of the current range (§3.9: its levels beyond the active edges, and the running move outside
+    // the zone: side, closes, furthest close, breakout flag), the range's closes for its taps (open time, close, high and
+    // low per entry), the zone tap state (its edges hold the zone the taps were counted against) and the closes counted.
+    var int dzKey = na
+    var float dzB = na
+    var float dzT = na
+    var int dzSide = 0
+    var int dzN = 0
+    var float dzFar = na
+    var bool dzBo = false
+    var array<float> rQ = array.new<float>()
+    var array<float> zTp = array.from(float(na), float(na), 0.0, 0.0, 1.0, 1.0, float(na), float(na), float(na), float(na), float(na), float(na))
+    var int rQDone = 0
     // Ledger (§5.2): FVR_RECORD_SIZE floats per ended range, oldest end first. rBoIdx is the slot bar index of the
     // breakout bar, rExit the side of a LEFT exit.
     var array<float> led = array.new<float>()
@@ -747,6 +928,63 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int rExit = 0
     // Overlap links of the current range (§6.2): key and ov per link, larger ov first.
     var array<float> rLinks = array.new<float>()
+    // Reopening (§4.5). rGB and rGT are the edges a range has learned from moves that came back (§3.8, §4.5): a floor
+    // and a ceiling of its Core. rBoLo and rBoHi are the lowest low and the highest high since the breakout bar. The g
+    // variables keep a range whose breakout was confirmed, so that it can continue; gKey is na if none is kept.
+    var float rGB = na
+    var float rGT = na
+    // Returned moves (§3.8). mvSide, mvFar and mvWick are the running move outside the active edges: its side (1
+    // above, -1 below, 0 none), its furthest close and the high or low of the bar with that close. rRet keeps the returned
+    // moves of the current range (layout in fvrReturnAdd), gRet those of a range that can reopen.
+    var int mvSide = 0
+    var float mvFar = na
+    var float mvWick = na
+    var array<float> rRet = array.new<float>(8, na)
+    var array<float> gRet = array.new<float>(8, na)
+    var float rBoLo = na
+    var float rBoHi = na
+    var int gKey = na
+    var int gBoIdx = na
+    var int gDir = 0
+    var float gX = na
+    var int gXT = na
+    var float gXW = na
+    var float gLo = na
+    var float gHi = na
+    var float gB = na
+    var float gT = na
+    var float gVR = na
+    var int gRDir = 0
+    var int gN = 0
+    var int gNForm = 0
+    var int gSIdx = na
+    var int gEnd = na
+    var float gRec = 0.0
+    var float gCB = na
+    var float gCT = na
+    var float gFB = na
+    var float gFT = na
+    var float gGB = na
+    var float gGT = na
+    var array<float> gBLo = array.new<float>()
+    var array<float> gBHi = array.new<float>()
+    var array<float> gTr = array.new<float>()
+    var array<float> gSqL = array.new<float>()
+    var array<float> gSqH = array.new<float>()
+    var array<float> gHistB = array.new<float>()
+    var array<float> gHistT = array.new<float>()
+    var array<float> gTp = array.new<float>()
+    var array<float> gTaps = array.new<float>()
+    var array<float> gLinks = array.new<float>()
+    var float gDzB = na
+    var float gDzT = na
+    var int gDzSide = 0
+    var int gDzN = 0
+    var float gDzFar = na
+    var bool gDzBo = false
+    var array<float> gQ = array.new<float>()
+    var array<float> gZTp = array.new<float>()
+    var int gQDone = 0
     if reset
         cnt := 0
         array.clear(trWin)
@@ -755,11 +993,13 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         d := 0
         x := na
         org := na
-        exN := 0
         kN := 0
         kStart := na
         kEnd := na
         array.clear(kCl)
+        array.clear(kTm)
+        array.clear(kHh)
+        array.clear(kLl)
         array.clear(kBLo)
         array.clear(kBHi)
         array.clear(kTr)
@@ -780,11 +1020,30 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         array.clear(rHistT)
         array.clear(exWin)
         fvrTapReset(tp)
+        array.clear(rTaps)
         rBoX := na
         array.clear(led)
+        array.clear(ledTaps)
+        dzKey := na
+        dzB := na
+        dzT := na
+        dzSide := 0
+        dzN := 0
+        dzFar := na
+        dzBo := false
+        array.clear(rQ)
+        fvrTapReset(zTp)
+        rQDone := 0
         rBoIdx := na
         rExit := 0
         array.clear(rLinks)
+        rGB := na
+        rGT := na
+        mvSide := 0
+        mvFar := na
+        mvWick := na
+        array.fill(rRet, na)
+        gKey := na
 
     // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
     bool counted = not na(c) and tOpen >= startTime
@@ -808,7 +1067,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Request sites export the state after t-1, packed before this bar is processed (§7.2).
     array<float> state = na
     if not exportAfter and barstate.islast
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, rLinks, led)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, zTp, rLinks, led, rTaps, ledTaps)
 
     int ev = 0
     int shift = 0
@@ -835,7 +1094,24 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             rFT := na
             rVR := na
             fvrTapReset(tp)
+            array.clear(rTaps)
             array.clear(rLinks)
+            rGB := na
+            rGT := na
+            mvSide := 0
+            mvFar := na
+            mvWick := na
+            array.fill(rRet, na)
+            dzKey := na
+            dzB := na
+            dzT := na
+            dzSide := 0
+            dzN := 0
+            dzFar := na
+            dzBo := false
+            array.clear(rQ)
+            fvrTapReset(zTp)
+            rQDone := 0
         // Step 2: warm-up (§3.1).
         if phase == FVR_PH_WARMUP and not na(v)
             phase := FVR_PH_IDLE
@@ -846,6 +1122,126 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         // Step 3: relevance of the ended ranges (§5.3). A range that ends on this bar is evaluated from the next bar on.
         if live
             ev += fvrRelevanceStep(led, bounds, c, idx, tOpen, tClose)
+        // Reopening (§4.5): a range whose breakout was confirmed continues if, within FVR_REOPEN_BARS bars of the
+        // breakout bar, two closes in a row lie inside its edges again, and no close since the breakout lay more than
+        // FVR_REOPEN_FAR * V_r beyond the edge. Its edge on the breakout side moves to the furthest close of the
+        // excursion and stays a floor or ceiling of its Core. The bars of the excursion do not join. The range's record
+        // and every range formed since leave the engine. The excursion counts as a tap, as a failed breakout does.
+        if live and not na(gKey)
+            if gDir > 0 ? c > gX : c < gX
+                gXT := tOpen
+                gXW := gDir > 0 ? h : l
+            gX := gDir > 0 ? math.max(gX, c) : math.min(gX, c)
+            gLo := math.min(gLo, l)
+            gHi := math.max(gHi, h)
+            int gAt = -1
+            int nG = array.size(led) / FVR_RECORD_SIZE
+            if nG > 0
+                for i = 0 to nG - 1
+                    if array.get(led, i * FVR_RECORD_SIZE + FVR_RC_KEY) == gKey
+                        gAt := i * FVR_RECORD_SIZE
+            float gFar = gDir > 0 ? gX - gT : gB - gX
+            if gAt < 0 or idx - gBoIdx > FVR_REOPEN_BARS or gFar > FVR_REOPEN_FAR * gVR
+                gKey := na
+            else if array.get(led, gAt + FVR_RC_REL) == FVR_REL_CONSUMED
+                gKey := na
+            else if array.get(led, gAt + FVR_RC_RUN) >= 2
+                ev += FVR_EV_REOPEN
+                while array.size(led) > gAt
+                    array.pop(led)
+                fvrTapPrune(ledTaps, led)
+                rKey := gKey
+                rStatus := FVR_ST_FORMING
+                phase := FVR_PH_FORMING
+                rDir := gRDir
+                d := gRDir
+                rBoDir := 0
+                rBoKind := 0
+                rBoIdx := na
+                rExit := 0
+                rN := gN
+                rNForm := gNForm
+                rSIdx := gSIdx
+                rLastIdx := idx - 1
+                rLastC := c1
+                rEnd := gEnd
+                rShift := 0
+                rRec := gRec
+                rGB := gDir < 0 ? (na(gGB) ? gX : math.min(gGB, gX)) : gGB
+                rGT := gDir > 0 ? (na(gGT) ? gX : math.max(gGT, gX)) : gGT
+                rCB := na(rGB) ? gCB : math.min(gCB, rGB)
+                rCT := na(rGT) ? gCT : math.max(gCT, rGT)
+                rFB := gDir < 0 ? math.min(gFB, gLo) : gFB
+                rFT := gDir > 0 ? math.max(gFT, gHi) : gFT
+                rVR := gVR
+                rBLo := gBLo
+                rBHi := gBHi
+                rTr := gTr
+                rSqL := gSqL
+                rSqH := gSqH
+                rHistB := gHistB
+                rHistT := gHistT
+                gBLo := array.new<float>()
+                gBHi := array.new<float>()
+                gTr := array.new<float>()
+                gSqL := array.new<float>()
+                gSqH := array.new<float>()
+                gHistB := array.new<float>()
+                gHistT := array.new<float>()
+                tp := array.copy(gTp)
+                rLinks := array.copy(gLinks)
+                rTaps := array.copy(gTaps)
+                if fvrTapFailed(tp, gDir, gX)
+                    ev += gDir > 0 ? FVR_EV_TAP_TOP : FVR_EV_TAP_BOTTOM
+                fvrTapWiden(tp, rCB, rCT)
+                // The drawn zone and its taps continue. The furthest close of the excursion counts as one close of the
+                // range; gXW is the high or the low on the side of gDir, so it serves as both wicks.
+                dzKey := rKey
+                dzB := gDzB
+                dzT := gDzT
+                dzSide := gDzSide
+                dzN := gDzN
+                dzFar := gDzFar
+                dzBo := gDzBo
+                zTp := array.copy(gZTp)
+                rQ := array.copy(gQ)
+                rQDone := gQDone
+                rRet := array.copy(gRet)
+                mvSide := 0
+                mvFar := na
+                mvWick := na
+                array.push(rQ, float(gXT))
+                array.push(rQ, gX)
+                array.push(rQ, gXW)
+                array.push(rQ, gXW)
+                array.clear(exWin)
+                clearCand := true
+                gKey := na
+        // Returned moves (§3.8), with the edges and the status before this bar's rules. A close more than tau * V_r
+        // beyond an active edge starts or continues a move outside; a close inside the edges ends it. The second move on
+        // one side that ended this way (failed breakouts count) moves that edge: see below, after the bar's rules.
+        int mvGrow = 0
+        float mvLevel = na
+        float mvLevelWick = na
+        if live and (rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING)
+            float mB = fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE))
+            float mT = fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1))
+            float mU = rStatus == FVR_ST_FORMING ? fvrUnitR(v, rTr) : rVR
+            int mOut = c > mT + FVR_TAU * mU ? 1 : c < mB - FVR_TAU * mU ? -1 : 0
+            if mOut != 0
+                if mOut != mvSide or (mOut > 0 ? c > mvFar : c < mvFar)
+                    mvFar := c
+                    mvWick := mOut > 0 ? h : l
+                mvSide := mOut
+            else if c >= mB and c <= mT and mvSide != 0
+                [mLv, mWk] = fvrReturnAdd(rRet, mvSide, mvFar, mvWick)
+                if not na(mLv)
+                    mvGrow := mvSide
+                    mvLevel := mLv
+                    mvLevelWick := mWk
+                mvSide := 0
+                mvFar := na
+                mvWick := na
         // Step 4: pending check (§4.3), with the frozen edges.
         if live and rStatus == FVR_ST_PENDING
             rPendK += 1
@@ -864,7 +1260,12 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 if fvrTapFailed(tp, rBoDir, rBoX)
                     ev += rBoDir > 0 ? FVR_EV_TAP_TOP : FVR_EV_TAP_BOTTOM
             else
+                if rBoDir > 0 ? c > rBoX : c < rBoX
+                    rBoXT := tOpen
+                    rBoXW := rBoDir > 0 ? h : l
                 rBoX := rBoDir > 0 ? math.max(rBoX, c) : math.min(rBoX, c)
+                rBoLo := math.min(rBoLo, l)
+                rBoHi := math.max(rBoHi, h)
                 if rPendK >= FVR_PENDING_BARS
                     ev += FVR_EV_CONFIRMED
                     rStatus := FVR_ST_BROKEN
@@ -873,6 +1274,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             kStart := na
             kEnd := na
             array.clear(kCl)
+            array.clear(kTm)
+            array.clear(kHh)
+            array.clear(kLl)
             array.clear(kBLo)
             array.clear(kBHi)
             array.clear(kTr)
@@ -912,21 +1316,6 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 phase := FVR_PH_CANDIDATE
                 ev += FVR_EV_CANDIDATE
                 startCand := true
-        else if phase == FVR_PH_EXIT
-            exN += 1
-            if sDir == d
-                phase := FVR_PH_IMPULSE
-                x := c
-                ev += FVR_EV_IMPULSE
-            else if sDir == -d
-                phase := FVR_PH_IMPULSE
-                d := -d
-                org := sOrigin
-                x := c
-                ev += FVR_EV_IMPULSE
-            else if exN >= FVR_EXIT_BARS
-                phase := FVR_PH_IDLE
-                ev += FVR_EV_CANCEL
         else if phase == FVR_PH_CANDIDATE
             [oDir, oN, oOrigin] = fvrImpulseScan(cw, vRbar, k, FVR_IMPULSE_EFF)
             if d * (c - x) >= FVR_RESTART * v
@@ -980,26 +1369,26 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                         twoBar := eligible1 and sigma * (c - c1) > 0 and sigma * (c1 - c2) > 0 and sigma * (c - c2) >= FVR_TWO_BAR_MOVE * vRbar and sigma * (c - (sigma > 0 ? tE : bE)) >= FVR_TWO_BAR_DIST * vRbar
                         brk := twoBar
             if brk
-                // §4.2: the range freezes at the values after t-1 and becomes PENDING; the next cycle starts.
+                // §4.2: the range freezes at the values after t-1 and becomes PENDING; the next cycle starts at once.
                 ev += sigma > 0 ? FVR_EV_BREAKOUT_UP : FVR_EV_BREAKOUT_DOWN
                 rStatus := FVR_ST_PENDING
                 rBoDir := sigma
                 rBoKind := strong ? 1 : twoBar ? 3 : 2
                 rPendK := 0
                 rBoX := c
+                rBoXT := tOpen
+                rBoXW := sigma > 0 ? h : l
                 rBoIdx := idx
+                rBoLo := l
+                rBoHi := h
                 x := c
                 org := sigma > 0 ? bE : tE
                 d := sigma
+                phase := FVR_PH_IMPULSE
                 if not strong and not twoBar
                     ev += FVR_EV_BO_IMPULSE
-                    phase := FVR_PH_IMPULSE
                 else if sDir == sigma
                     ev += FVR_EV_IMPULSE
-                    phase := FVR_PH_IMPULSE
-                else
-                    phase := FVR_PH_EXIT
-                    exN := 0
             else if c > math.max(zHi, tE + FVR_TAU * vRbar) or c < math.min(zLo, bE - FVR_TAU * vRbar)
                 // Rule 2: excursion; the bar does not join. LEFT after M excursions in the last 2M bars, unless deferred.
                 ev += FVR_EV_EXCURSION
@@ -1057,6 +1446,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rStatus := FVR_ST_DISSOLVED
                     phase := FVR_PH_IDLE
                 else
+                    // The learned edges are a floor and a ceiling of the Core (§3.8, §4.5).
+                    cb := na(rGB) ? cb : math.min(cb, rGB)
+                    ct := na(rGT) ? ct : math.max(ct, rGT)
                     float nFB = math.min(rFB, l)
                     float nFT = math.max(rFT, h)
                     // Taps (§3.7): the close is evaluated against the envelope after t-1, then the envelope takes in the new Core.
@@ -1089,11 +1481,34 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rShift := shift
                     fvrPushWindow(exWin, 0, 2 * m)
 
+        // Returned moves (§3.8): if the range is still forming after the bar's rules, the edge moves to the level.
+        // The level stays a floor or ceiling of the Core (rGB, rGT), the Full takes the wick of the level's bar, and the
+        // tap envelope takes in the Core. MOVED is flagged only when an edge has changed.
+        if mvGrow != 0 and rStatus == FVR_ST_FORMING
+            float mCB = rCB
+            float mCT = rCT
+            float mFB = rFB
+            float mFT = rFT
+            if mvGrow > 0
+                rGT := na(rGT) ? mvLevel : math.max(rGT, mvLevel)
+                rCT := math.max(rCT, rGT)
+                rFT := math.max(rFT, mvLevelWick)
+            else
+                rGB := na(rGB) ? mvLevel : math.min(rGB, mvLevel)
+                rCB := math.min(rCB, rGB)
+                rFB := math.min(rFB, mvLevelWick)
+            fvrTapWiden(tp, rCB, rCT)
+            if rCB != mCB or rCT != mCT or rFB != mFB or rFT != mFT
+                ev += FVR_EV_MOVED
+
         if clearCand
             kN := 0
             kStart := na
             kEnd := na
             array.clear(kCl)
+            array.clear(kTm)
+            array.clear(kHh)
+            array.clear(kLl)
             array.clear(kBLo)
             array.clear(kBHi)
             array.clear(kTr)
@@ -1112,6 +1527,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 kLo := l
                 kHi := h
                 array.clear(kCl)
+                array.clear(kTm)
+                array.clear(kHh)
+                array.clear(kLl)
                 array.clear(kBLo)
                 array.clear(kBHi)
                 array.clear(kTr)
@@ -1125,6 +1543,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             kN += 1
             kEnd := tClose
             array.push(kCl, c)
+            array.push(kTm, float(tOpen))
+            array.push(kHh, h)
+            array.push(kLl, l)
             fvrSortedInsert(kBLo, bLo)
             fvrSortedInsert(kBHi, bHi)
             array.push(kSqL, bLo)
@@ -1138,7 +1559,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             cross := fvrCrossings(kCl)
             if joinCand
                 bool coreOk = not na(cb) and not na(ct) and ct - cb >= FVR_MIN_CORE_TICKS * tick
-                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING
+                // No range forms on the bar that confirms the breakout of the range before; that range enters
+                // the ledger at the end of this bar.
+                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING and rStatus < FVR_ST_BROKEN
                     // Rule 5: FORMING. The candidate's arrays become the range's arrays.
                     phase := FVR_PH_FORMING
                     ev += FVR_EV_FORMING
@@ -1155,6 +1578,12 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rEnd := kEnd
                     rShift := 0
                     rRec := kRec
+                    rGB := na
+                    rGT := na
+                    mvSide := 0
+                    mvFar := na
+                    mvWick := na
+                    array.fill(rRet, na)
                     rCB := cb
                     rCT := ct
                     rFB := kLo
@@ -1173,13 +1602,28 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     // Taps (§3.7): the envelope starts as the forming Core, and the candidate's closes are replayed against
                     // it. Only the forming bar's own taps are flagged on this bar.
                     fvrTapReset(tp)
+                    array.clear(rTaps)
                     array.set(tp, FVR_TP_EDGE, cb)
                     array.set(tp, FVR_TP_EDGE + 1, ct)
                     int tapEv = 0
                     for i = 0 to array.size(kCl) - 1
                         tapEv := fvrTapStep(tp, array.get(kCl, i), vRbar)
                     ev += tapEv
+                    // The candidate's closes become the range's closes for the drawn zone and its taps, which start anew
+                    // at the end of this bar.
+                    array.clear(rQ)
+                    for i = 0 to array.size(kCl) - 1
+                        array.push(rQ, array.get(kTm, i))
+                        array.push(rQ, array.get(kCl, i))
+                        array.push(rQ, array.get(kHh, i))
+                        array.push(rQ, array.get(kLl, i))
+                    fvrTapReset(zTp)
+                    rQDone := 0
+                    dzKey := na
                     array.clear(kCl)
+                    array.clear(kTm)
+                    array.clear(kHh)
+                    array.clear(kLl)
                     kN := 0
                     kStart := na
                     kEnd := na
@@ -1195,6 +1639,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     kStart := na
                     kEnd := na
                     array.clear(kCl)
+                    array.clear(kTm)
+                    array.clear(kHh)
+                    array.clear(kLl)
                     array.clear(kBLo)
                     array.clear(kBHi)
                     array.clear(kTr)
@@ -1203,23 +1650,136 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         // Step 6: overlap links of a FORMING range (§6.2), with its active edges after the bar.
         if live and rStatus == FVR_ST_FORMING
             ev += fvrOverlapStep(led, rLinks, bounds, fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE)), fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1)), tick, idx)
+        // The drawn zone after this bar (§3.9), and the taps measured at it (§3.7). The zone is the range's active edges,
+        // moved out to the furthest close of each move outside that had at most FVR_ZONE_BARS closes more than tau * V_r
+        // beyond the zone, closed inside again and had no breakout. A new range first replays its candidate's closes,
+        // with the edges and V_r of the bar on which it formed. The taps are counted against the zone; when the zone has
+        // changed, all closes of the range are counted again.
+        if live and (rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING)
+            float aB = fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE))
+            float aT = fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1))
+            int nq = array.size(rQ) / FVR_PT_SIZE
+            if nq == 0 or array.get(rQ, (nq - 1) * FVR_PT_SIZE) != tOpen
+                array.push(rQ, float(tOpen))
+                array.push(rQ, c)
+                array.push(rQ, h)
+                array.push(rQ, l)
+                nq += 1
+            if na(dzKey) or dzKey != rKey
+                dzKey := rKey
+                dzB := na
+                dzT := na
+                dzSide := 0
+                dzN := 0
+                dzFar := na
+                dzBo := false
+                if nq > 1
+                    for j = 0 to nq - 2
+                        [zb0, zt0, zs0, zn0, zf0, zo0] = fvrZoneClose(array.get(rQ, j * FVR_PT_SIZE + 1), aB, aT, rVR, dzB, dzT, dzSide, dzN, dzFar, false)
+                        dzB := zb0
+                        dzT := zt0
+                        dzSide := zs0
+                        dzN := zn0
+                        dzFar := zf0
+            [zb1, zt1, zs1, zn1, zf1, zo1] = fvrZoneClose(c, aB, aT, rVR, dzB, dzT, dzSide, dzN, dzFar, dzBo)
+            dzB := zb1
+            dzT := zt1
+            dzSide := zs1
+            dzN := zn1
+            dzFar := zf1
+            dzBo := zo1
+            if dzSide != 0 and (rStatus == FVR_ST_PENDING or fvrHasFlag(ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(ev, FVR_EV_BREAKOUT_DOWN) or fvrHasFlag(ev, FVR_EV_FAILED))
+                dzBo := true
+            float zoneB = na(dzB) ? aB : math.min(aB, dzB)
+            float zoneT = na(dzT) ? aT : math.max(aT, dzT)
+            float zeB = array.get(zTp, FVR_TP_EDGE)
+            float zeT = array.get(zTp, FVR_TP_EDGE + 1)
+            if na(zeB) or na(zeT) or zoneB != zeB or zoneT != zeT
+                fvrTapReset(zTp)
+                array.set(zTp, FVR_TP_EDGE, zoneB)
+                array.set(zTp, FVR_TP_EDGE + 1, zoneT)
+                array.clear(rTaps)
+                rQDone := 0
+            rQDone := fvrZoneTaps(zTp, rTaps, rQ, rQDone)
         // A range that ended enters the ledger and frees its arrays now; its scalars stay visible on this bar (§5.2).
         if rStatus >= FVR_ST_BROKEN
             int side = rStatus == FVR_ST_BROKEN ? rBoDir : rStatus == FVR_ST_LEFT ? rExit : 0
             int seen = side > 0 ? 1 : side < 0 ? 2 : 0
             int accIdx = rStatus == FVR_ST_BROKEN ? rBoIdx : idx
-            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, tp, rLinks))
-            array.clear(rBLo)
-            array.clear(rBHi)
-            array.clear(rTr)
-            array.clear(rSqL)
-            array.clear(rSqH)
-            array.clear(rHistB)
-            array.clear(rHistT)
+            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, tp, zTp, rLinks))
+            int nPts = array.size(rTaps) / FVR_PT_SIZE
+            if nPts > 0
+                for j = 0 to nPts - 1
+                    array.push(ledTaps, float(rKey))
+                    for q = 0 to FVR_PT_SIZE - 1
+                        array.push(ledTaps, array.get(rTaps, j * FVR_PT_SIZE + q))
+            if rStatus == FVR_ST_BROKEN and na(gKey)
+                // Reopening (§4.5): the range's data is kept, and the engine gets new arrays.
+                gKey := rKey
+                gBoIdx := rBoIdx
+                gDir := rBoDir
+                gX := rBoX
+                gXT := rBoXT
+                gXW := rBoXW
+                gLo := rBoLo
+                gHi := rBoHi
+                gB := fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE))
+                gT := fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1))
+                gVR := rVR
+                gRDir := rDir
+                gN := rN
+                gNForm := rNForm
+                gSIdx := rSIdx
+                gEnd := rEnd
+                gRec := rRec
+                gCB := rCB
+                gCT := rCT
+                gFB := rFB
+                gFT := rFT
+                gGB := rGB
+                gGT := rGT
+                gRet := array.copy(rRet)
+                gBLo := rBLo
+                gBHi := rBHi
+                gTr := rTr
+                gSqL := rSqL
+                gSqH := rSqH
+                gHistB := rHistB
+                gHistT := rHistT
+                rBLo := array.new<float>()
+                rBHi := array.new<float>()
+                rTr := array.new<float>()
+                rSqL := array.new<float>()
+                rSqH := array.new<float>()
+                rHistB := array.new<float>()
+                rHistT := array.new<float>()
+                gTp := array.copy(tp)
+                gTaps := array.copy(rTaps)
+                gLinks := array.copy(rLinks)
+                gDzB := dzB
+                gDzT := dzT
+                gDzSide := dzSide
+                gDzN := dzN
+                gDzFar := dzFar
+                gDzBo := dzBo
+                gQ := array.copy(rQ)
+                gZTp := array.copy(zTp)
+                gQDone := rQDone
+            else
+                array.clear(rBLo)
+                array.clear(rBHi)
+                array.clear(rTr)
+                array.clear(rSqL)
+                array.clear(rSqH)
+                array.clear(rHistB)
+                array.clear(rHistT)
             array.clear(exWin)
         // Step 7: expiry and retention (§5.3, §5.4), after a range that ended on this bar has entered the ledger.
         if live
+            int nBefore = array.size(led)
             ev += fvrPrune(led, nKeep, idx, horizon)
+            if array.size(led) < nBefore
+                fvrTapPrune(ledTaps, led)
         // Step 7: the range record rec covers every bar since s (§4.1).
         if rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
             rRec := math.max(rRec, dc)
@@ -1233,18 +1793,22 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         lastT := tOpen
     // The native call exports the state after this bar (§7.2); the harness can export it after every bar.
     if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory) or exportAll
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, rLinks, led)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, zTp, rLinks, led, rTaps, ledTaps)
 
     bool hasRange = rStatus != FVR_ST_NONE
     array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT, rRec)
     float outTB = hasRange ? array.get(tp, FVR_TP_EDGE) : na
     float outTT = hasRange ? array.get(tp, FVR_TP_EDGE + 1) : na
-    int tapsT = hasRange ? int(array.get(tp, FVR_TP_COUNT + 1)) : 0
-    int tapsB = hasRange ? int(array.get(tp, FVR_TP_COUNT)) : 0
+    int outSide = rStatus == FVR_ST_PENDING or rStatus == FVR_ST_BROKEN ? rBoDir : rStatus == FVR_ST_LEFT ? rExit : 0
+    int tapsT = hasRange ? int(fvrTapTurns(zTp, 1, outSide)) : 0
+    int tapsB = hasRange ? int(fvrTapTurns(zTp, 0, outSide)) : 0
+    bool zoned = rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
+    float zoneOutB = zoned ? dzB : na
+    float zoneOutT = zoned ? dzT : na
     bool hasLink = hasRange and array.size(rLinks) > 0
     int linkKey = hasLink ? int(array.get(rLinks, 0)) : int(na)
     float linkOv = hasLink ? array.get(rLinks, 1) : na
-    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, linkKey, linkOv, warm, outTB, outTT, tapsT, tapsB, state, dbg]
+    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, linkKey, linkOv, warm, outTB, outTT, tapsT, tapsB, zoneOutB, zoneOutT, state, dbg]
 
 // ==== ENGINE END ====
 
@@ -1267,14 +1831,14 @@ int    iKeep      = input.int(10, "Ranges kept per timeframe", minval = 1, maxva
 int    iHorizon   = input.int(500, "Relevance horizon (bars)", minval = 50, maxval = 5000, tooltip = "An ended range disappears after this many bars of its own timeframe without price trading in it.", display = display.none)
 string GRP_ALERTS = "Alerts"
 bool   iAlertForm = input.bool(true, "Alert: range forming", group = GRP_ALERTS, tooltip = "Sends an alert when a new range has reached the minimum number of bars set below. Create one TradingView alert with the condition \"Any alert() function call\".")
-bool   iAlertBo   = input.bool(true, "Alert: breakout", group = GRP_ALERTS, tooltip = "Sends an alert when a range breaks out, and when a breakout fails because the close returns inside the range within 3 bars.")
+bool   iAlertBo   = input.bool(true, "Alert: breakout", group = GRP_ALERTS, tooltip = "Sends an alert when a range breaks out. The message for a failed breakout has its own switch, \"Alert: failed breakout\".")
 bool   iAlertRe   = input.bool(false, "Alert: price in former range", group = GRP_ALERTS, tooltip = "Sends an alert when price first closes inside a past range that it had not come back to since the range ended. Such a range is where price often stops and trades sideways again.")
 string GRP_SHOW   = "Display"
 bool   iShowCand  = input.bool(true, "Show candidates", group = GRP_SHOW, tooltip = "Draws a faint outline while bars after an impulse are being tested as a range.")
 string iSecond    = input.string("None", "Second boundary", options = ["None", "Core", "Taps", "Full"], group = GRP_SHOW, tooltip = "Outlines another pair of edges of the current range and of past ranges.", display = display.none)
 bool   iShowTable = input.bool(true, "Show status table", group = GRP_SHOW, tooltip = "Shows one row per timeframe at the top right: its state, the current range's edges and bar count, and its last event.")
 string GRP_TAPS   = "Taps"
-bool   iShowTaps  = input.bool(true, "Show taps", group = GRP_TAPS, tooltip = "A tap is a visit of the close to the top or bottom quarter of the range. The next tap on the same side needs a close back in the other half. Shows the tap counts (top/bottom) in the range's label and in the alerts, and a small dot above or below each tap bar.")
+bool   iShowTaps  = input.bool(true, "Show taps", group = GRP_TAPS, tooltip = "A tap is a turn at an edge of the drawn zone: the close visits the zone's top or bottom quarter and then comes back to the zone's middle or beyond, or leaves the range on the other side. A visit that has not turned yet, or that led out of the range, does not count. Shows the tap counts (top/bottom) in the range's label and in the alerts, and numbers each counted tap at the bar where the market turned: above its high for the top, below its low for the bottom. The detailed view also shows a small dot on the bar where a visit starts.")
 int    iMature    = input.int(3, "Taps for a mature range", minval = 1, maxval = 10, group = GRP_TAPS, tooltip = "A range is called mature once it has at least this many taps on each side.", display = display.none)
 bool   iAlertMat  = input.bool(false, "Alert: range mature", group = GRP_TAPS, tooltip = "Sends an alert when a range becomes mature.")
 bool   iBoMature  = input.bool(false, "Breakout alerts: mature ranges only", group = GRP_TAPS, tooltip = "Sends breakout and failed-breakout alerts only for ranges that were mature at the breakout. The markers stay.")
@@ -1285,13 +1849,16 @@ bool   iDebug     = input.bool(false, "Debug mode", tooltip = "Shows the engine'
 int    iAlertBars = input.int(12, "Minimum range bars for alerts", minval = 4, maxval = 300, group = GRP_ALERTS, tooltip = "A range sends alerts only once it has at least this many bars. Shorter ranges are still drawn and marked. Set it to \"Minimum range bars (M)\" or lower to get the alerts of every range.", display = display.none)
 string iTagSize   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = GRP_SHOW, tooltip = "The size of the text above each range. Hover over the text to see the range's details.", display = display.none)
 string iPast      = input.string("Edge lines", "Past ranges", options = ["Edge lines", "Bands"], group = GRP_SHOW, tooltip = "Edge lines: an ended range is filled over its own bars only, and its top and bottom edge run on to the right as lines. Bands: the filled box itself runs on to the right. In both cases a range that price has traded through ends where that happened.", display = display.none)
-string iView      = input.string("Compact", "View", options = ["Compact", "Detailed"], group = GRP_SHOW, tooltip = "Compact: short labels in the range's colour, past ranges drawn strong while price has not come back to them and faint afterwards (a past range that price is in right now has thick lines and is filled between them), no edge lines for ranges that price has traded through, no text inside the boxes, a short status table, and markers only for breakouts, failed breakouts and taps (the flag for price in a former range appears with its alert switched on). Hover over a label to see a range's details. Detailed: full label texts, full-strength lines, the overlap texts, the full status table and all markers.", display = display.none)
+string iView      = input.string("Compact", "View", options = ["Compact", "Detailed"], group = GRP_SHOW, tooltip = "Compact: short labels in the timeframe's colour, past ranges drawn strong while price has not come back to them and faint afterwards (a past range that price is in right now has thick lines and is filled between them), no edge lines for ranges that price has traded through, no text inside the boxes, a short status table, markers only for breakouts and failed breakouts (the flag for price in a former range appears with its alert switched on), and taps as numbers at the bars where the market turned. Hover over a label to see a range's details. Detailed: full label texts, full-strength lines, the overlap texts, the full status table and all markers.", display = display.none)
 string iTablePos  = input.string("Top right", "Table position", options = ["Top right", "Bottom right", "Bottom left"], group = GRP_SHOW, tooltip = "Where the status table stands on the chart.", display = display.none)
 string iColours   = input.string("Breakout direction", "Colours", options = ["Breakout direction", "Timeframe"], group = GRP_SHOW, tooltip = "Breakout direction: a past range has the up colour when price left it upwards, the down colour when price left it downwards and the quiet colour when it ended without a breakout. The breakout markers have the same colours. A range that is still forming keeps its timeframe's colour. Timeframe: everything has its timeframe's colour.", display = display.none)
 color  iColUp     = input.color(#4CAF50, "Up, down, quiet end", inline = "dir", group = GRP_SHOW)
 color  iColDown   = input.color(#EF5350, "", inline = "dir", group = GRP_SHOW)
 color  iColQuiet  = input.color(#9E9E9E, "", inline = "dir", group = GRP_SHOW, tooltip = "The three colours of \"Colours: Breakout direction\": left upwards, left downwards, ended without a breakout.")
 bool   iPoc       = input.bool(true, "Show POC", group = GRP_SHOW, tooltip = "Draws the point of control of each range as a dashed line across the range's own bars: the price with the most volume among exactly these bars. On a chart without volume it is the price at which most bars traded. It is computed from the chart's bars, so a range that started before the chart's loaded history has none.", display = display.none)
+bool   iZone      = input.bool(true, "Enlarged zone", group = GRP_SHOW, tooltip = "Draws a range with the levels of short moves outside it: when price closes beyond an edge for at most 3 bars and comes back without a breakout, the box grows to the furthest of these closes. Breakouts are still measured at the inner edges, shown as a dotted outline. Taps are always counted at the enlarged zone, also when it is not drawn.")
+bool   iAlertFail = input.bool(false, "Alert: failed breakout", group = GRP_ALERTS, tooltip = "Also sends an alert when a breakout fails because the close returns inside the range within 5 bars. Needs \"Alert: breakout\".")
+bool   iSkipEarly = input.bool(false, "Breakout alerts: not in the first 6 hours", group = GRP_ALERTS, tooltip = "Sends no breakout and failed-breakout alerts in the first 6 hours of the trading day, counted from 17:00 New York. Markers and drawings stay. On charts up to 1 hour.", display = display.none)
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
@@ -1324,7 +1891,7 @@ fvrTfLabel(string tf) =>
 // @param p The phase code (FVR_PH_*).
 // @returns The name, or "?" for an unknown code.
 fvrPhaseName(int p) =>
-    p == FVR_PH_WARMUP ? "warm-up" : p == FVR_PH_IDLE ? "idle" : p == FVR_PH_IMPULSE ? "impulse" : p == FVR_PH_CANDIDATE ? "candidate" : p == FVR_PH_FORMING ? "forming" : p == FVR_PH_EXIT ? "exit" : "?"
+    p == FVR_PH_WARMUP ? "warm-up" : p == FVR_PH_IDLE ? "idle" : p == FVR_PH_IMPULSE ? "impulse" : p == FVR_PH_CANDIDATE ? "candidate" : p == FVR_PH_FORMING ? "forming" : "?"
 
 // @function The names of all event flags set in an event sum, for the debug output.
 // @param ev The event flags of one bar (FVR_EV_*).
@@ -1354,6 +1921,8 @@ fvrEventNames(int ev) =>
     s += fvrHasFlag(ev, FVR_EV_EXPIRED) ? " EXPIRED" : ""
     s += fvrHasFlag(ev, FVR_EV_TAP_TOP) ? " TAP_TOP" : ""
     s += fvrHasFlag(ev, FVR_EV_TAP_BOTTOM) ? " TAP_BOTTOM" : ""
+    s += fvrHasFlag(ev, FVR_EV_REOPEN) ? " REOPEN" : ""
+    s += fvrHasFlag(ev, FVR_EV_MOVED) ? " MOVED" : ""
     str.trim(s)
 
 // @function The name of a range status, for the debug output.
@@ -1444,6 +2013,8 @@ fvrResolveSlot(bool on, string tfIn, string prev1, string prev2) =>
 // @field tapsB The bottom tap count.
 // @field x The impulse's extreme close X.
 // @field org The impulse's origin O.
+// @field zB The drawn zone's bottom level (concept §3.9); na if the zone ends at the active edge.
+// @field zT The drawn zone's top level (concept §3.9); na if the zone ends at the active edge.
 // @field state The state array on export bars, else na.
 type Snap
     int tOpen
@@ -1471,6 +2042,8 @@ type Snap
     int tapsB
     float x
     float org
+    float zB
+    float zT
     array<float> state
 
 // @type One timeframe slot on the chart side (concept §11.7).
@@ -1487,6 +2060,8 @@ type Snap
 // @field prevT The active top edge after the last processed slot bar.
 // @field prevBoDir The breakout direction after the last processed slot bar.
 // @field prevMature Whether the range was mature after the last processed slot bar.
+// @field matureKey The key of the last range announced as mature: a range is announced once, also when its tap count
+// falls and rises again (concept §8.2).
 // @field prevKey The range key after the last processed slot bar.
 // @field prevN The range's joined bars after the last processed slot bar.
 // @field pullX The extreme close of the impulse that built the range; na if its FORMING bar was not seen (§8.5).
@@ -1507,6 +2082,13 @@ type Snap
 // @field arrival Debug mode: the chart time of the last bar on which the slot committed a slot bar (I8).
 // @field formed Debug mode: the keys of the last 50 ranges that formed (I6).
 // @field ledSig Debug mode: per ended record of the native state its key, end, status, six edges and n (I2).
+// @field innerBox The current range's inner edges, shown while its drawn zone is larger (concept §10.1).
+// @field zKey The key of the range the zone fields belong to.
+// @field zB The drawn zone's bottom level after the last processed slot bar; na if there is none.
+// @field zT The drawn zone's top level after the last processed slot bar; na if there is none.
+// @field zKeys The keys of the last ranges with zone levels, oldest first.
+// @field zBots Their bottom levels.
+// @field zTops Their top levels.
 // @field curTag The current range's label.
 // @field ledTags The ended ranges' labels.
 // @field ledLines The ended ranges' edge lines, top then bottom per range.
@@ -1522,6 +2104,7 @@ type Snap
 // @field pocKeys The keys of the last ranges with a POC, oldest first.
 // @field pocVals Their POC prices.
 // @field pocWs Their row heights.
+// @field tapTags The tap numbers (concept §10.9).
 type Slot
     int num
     int mode
@@ -1536,6 +2119,7 @@ type Slot
     float prevT
     int prevBoDir = 0
     bool prevMature = false
+    int matureKey
     int prevKey
     int prevN = 0
     float pullX
@@ -1556,6 +2140,13 @@ type Slot
     int arrival
     array<int> formed
     array<float> ledSig
+    box innerBox
+    int zKey
+    float zB
+    float zT
+    array<int> zKeys
+    array<float> zBots
+    array<float> zTops
     label curTag
     array<label> ledTags
     array<line> ledLines
@@ -1571,6 +2162,7 @@ type Slot
     array<int> pocKeys
     array<float> pocVals
     array<float> pocWs
+    array<label> tapTags
 
 // @function A hidden, transparent box for a slot's pool (concept §10.1).
 // @param col The slot colour.
@@ -1589,8 +2181,17 @@ fvrPoolTag(color col, int num) =>
     string style = not compact or num == 1 ? label.style_label_lower_left : num == 2 ? label.style_label_upper_left : label.style_label_lower_right
     label.new(na, na, "", xloc = xloc.bar_time, yloc = yloc.price, color = color.new(chart.fg_color, 100), style = style, textcolor = compact ? col : chart.fg_color, size = iTagSize == "Tiny" ? size.tiny : iTagSize == "Normal" ? size.normal : size.small, textalign = compact and num == 3 ? text.align_right : text.align_left)
 
+// Tap numbers per slot (concept §10.5).
+int FVR_TAP_POOL = 100
+
+// @function A hidden tap number for a slot's pool (concept §10.9): no background, in the size of the range labels.
+// @param col The slot colour.
+// @returns The label.
+fvrPoolTap(color col) =>
+    label.new(na, na, "", xloc = xloc.bar_time, yloc = yloc.price, color = color.new(col, 100), style = label.style_label_down, textcolor = col, size = iTagSize == "Tiny" ? size.tiny : iTagSize == "Normal" ? size.normal : size.small)
+
 // @function Creates a slot and, if it is enabled, its pool of boxes and labels (concept §10.5): the candidate, the
-// current range with its second boundary, its label, its POC line and two bands, and per kept ended
+// current range with its second boundary, its inner outline, its label, its POC line and two bands, and per kept ended
 // range one box, one second-boundary box, one label, two edge lines with a fill between them, one POC line and two bands.
 // @param num The slot number, 1 to 3.
 // @param mode The slot mode from fvrResolveSlot.
@@ -1607,6 +2208,9 @@ fvrNewSlot(int num, int mode, string tf, color col, string notice) =>
     s.dbgLedger := array.new<string>()
     s.formed := array.new<int>()
     s.ledSig := array.new<float>()
+    s.zKeys := array.new<int>()
+    s.zBots := array.new<float>()
+    s.zTops := array.new<float>()
     s.ledTags := array.new<label>()
     s.ledLines := array.new<line>()
     s.ledFills := array.new<linefill>()
@@ -1615,12 +2219,16 @@ fvrNewSlot(int num, int mode, string tf, color col, string notice) =>
     s.pocKeys := array.new<int>()
     s.pocVals := array.new<float>()
     s.pocWs := array.new<float>()
+    s.tapTags := array.new<label>()
     if mode > 0
+        for i = 1 to FVR_TAP_POOL
+            array.push(s.tapTags, fvrPoolTap(col))
         s.curTag := fvrPoolTag(col, num)
         s.curPoc := line.new(na, na, na, na, xloc = xloc.bar_time, color = color.new(col, 100))
         s.candBox := fvrPoolBox(col)
         s.rangeBox := fvrPoolBox(col)
         s.otherBox := fvrPoolBox(col)
+        s.innerBox := fvrPoolBox(col)
         for j = 1 to FVR_MAX_LINKS
             array.push(s.curBands, fvrPoolBox(col))
         for i = 1 to 30
@@ -1643,7 +2251,7 @@ bool tagTf = (m1 > 0 ? 1 : 0) + (m2 > 0 ? 1 : 0) + (m3 > 0 ? 1 : 0) > 1 or m1 ==
 
 // ---- Engines (concept §7.2, §11.6) ----
 // The native engine always runs, even if no slot is native.
-[eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, bounds, startTime, syminfo.mintick, na, iKeep, iHorizon, true, iDebug, false)
+[eTOpen, eTClose, eC, ePhase, eD, eX, eO, eEv, eShift, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eZoneB, eZoneT, eState, eDbg] = fvrEngine(open, high, low, close, time, time_close, iM, iK, bounds, startTime, syminfo.mintick, na, iKeep, iHorizon, true, iDebug, false)
 
 // @function The snapshot of a requested slot (concept §11.6): the engine on the slot's own bars. The per-bar fields are
 // those of the previous slot bar ([1], the non-repainting pattern with lookahead on), and the state array, packed before
@@ -1654,36 +2262,36 @@ bool tagTf = (m1 > 0 ? 1 : 0) + (m2 > 0 ? 1 : 0) + (m3 > 0 ? 1 : 0) > 1 or m1 ==
 // @param start The calculation start.
 // @param nKeep The number of ended ranges kept.
 // @param horizon The relevance horizon in slot bars.
-// @returns The 27 per-bar fields of §7.3 and the state array.
+// @returns The 29 per-bar fields of §7.3 and the state array.
 fvrSnapshot(int m, float k, int bnds, int start, int nKeep, int horizon) =>
-    [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25, f26, f27, st, dbg] = fvrEngine(open, high, low, close, time, time_close, m, k, bnds, start, syminfo.mintick, na, nKeep, horizon, false, false, false)
-    [f1[1], f2[1], f3[1], f4[1], f5[1], f6[1], f7[1], f8[1], f9[1], f10[1], f11[1], f12[1], f13[1], f14[1], f15[1], f16[1], f17[1], f18[1], f19[1], f20[1], f21[1], f22[1], f23[1], f24[1], f25[1], f26[1], f27[1], st]
+    [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25, f26, f27, f28, f29, st, dbg] = fvrEngine(open, high, low, close, time, time_close, m, k, bnds, start, syminfo.mintick, na, nKeep, horizon, false, false, false)
+    [f1[1], f2[1], f3[1], f4[1], f5[1], f6[1], f7[1], f8[1], f9[1], f10[1], f11[1], f12[1], f13[1], f14[1], f15[1], f16[1], f17[1], f18[1], f19[1], f20[1], f21[1], f22[1], f23[1], f24[1], f25[1], f26[1], f27[1], f28[1], f29[1], st]
 
 // @function The typed na values of a request site that is not used (concept §11.6).
-// @returns 27 na per-bar fields and an na state array.
+// @returns 29 na per-bar fields and an na state array.
 fvrNaSnapshot() =>
     array<float> st = na
-    [int(na), int(na), float(na), int(na), int(na), float(na), float(na), int(na), int(na), int(na), int(na), int(na), int(na), int(na), float(na), float(na), float(na), float(na), float(na), int(na), int(na), float(na), int(na), float(na), float(na), int(na), int(na), st]
+    [int(na), int(na), float(na), int(na), int(na), float(na), float(na), int(na), int(na), int(na), int(na), int(na), int(na), int(na), float(na), float(na), float(na), float(na), float(na), int(na), int(na), float(na), int(na), float(na), float(na), int(na), int(na), float(na), float(na), st]
 
 // Three fixed request sites, one per slot; a site runs only if its slot is requested. The condition is the same on every
 // bar, so each site runs on all bars or on none (the compiler's warning about calls in a local scope does not apply).
-[q1TOpen, q1TClose, q1C, q1Phase, q1D, q1X, q1O, q1Ev, q1Shift, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1State] = if m1 == 2
+[q1TOpen, q1TClose, q1C, q1Phase, q1D, q1X, q1O, q1Ev, q1Shift, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1ZB, q1ZT, q1State] = if m1 == 2
     request.security(syminfo.tickerid, tf1, fvrSnapshot(iM, iK, bounds, startTime, iKeep, iHorizon), lookahead = barmerge.lookahead_on, calc_bars_count = 5000)
 else
     fvrNaSnapshot()
-[q2TOpen, q2TClose, q2C, q2Phase, q2D, q2X, q2O, q2Ev, q2Shift, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2State] = if m2 == 2
+[q2TOpen, q2TClose, q2C, q2Phase, q2D, q2X, q2O, q2Ev, q2Shift, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2ZB, q2ZT, q2State] = if m2 == 2
     request.security(syminfo.tickerid, tf2, fvrSnapshot(iM, iK, bounds, startTime, iKeep, iHorizon), lookahead = barmerge.lookahead_on, calc_bars_count = 5000)
 else
     fvrNaSnapshot()
-[q3TOpen, q3TClose, q3C, q3Phase, q3D, q3X, q3O, q3Ev, q3Shift, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3State] = if m3 == 2
+[q3TOpen, q3TClose, q3C, q3Phase, q3D, q3X, q3O, q3Ev, q3Shift, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3ZB, q3ZT, q3State] = if m3 == 2
     request.security(syminfo.tickerid, tf3, fvrSnapshot(iM, iK, bounds, startTime, iKeep, iHorizon), lookahead = barmerge.lookahead_on, calc_bars_count = 5000)
 else
     fvrNaSnapshot()
 
-Snap snN = Snap.new(eTOpen, eTClose, eC, ePhase, eEv, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eX, eO, eState)
-Snap sn1 = m1 == 1 ? snN : m1 == 2 ? Snap.new(q1TOpen, q1TClose, q1C, q1Phase, q1Ev, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1X, q1O, q1State) : na
-Snap sn2 = m2 == 1 ? snN : m2 == 2 ? Snap.new(q2TOpen, q2TClose, q2C, q2Phase, q2Ev, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2X, q2O, q2State) : na
-Snap sn3 = m3 == 1 ? snN : m3 == 2 ? Snap.new(q3TOpen, q3TClose, q3C, q3Phase, q3Ev, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3X, q3O, q3State) : na
+Snap snN = Snap.new(eTOpen, eTClose, eC, ePhase, eEv, eKey, eStatus, eRDir, eBoDir, eBoKind, eCBot, eCTop, eFBot, eFTop, eVR, eN, eLinkKey, eLinkOv, eWarm, eTapBot, eTapTop, eTapsTop, eTapsBot, eX, eO, eZoneB, eZoneT, eState)
+Snap sn1 = m1 == 1 ? snN : m1 == 2 ? Snap.new(q1TOpen, q1TClose, q1C, q1Phase, q1Ev, q1Key, q1Status, q1RDir, q1BoDir, q1BoKind, q1CB, q1CT, q1FB, q1FT, q1VR, q1N, q1LinkKey, q1LinkOv, q1Warm, q1EB, q1ET, q1TT, q1TB, q1X, q1O, q1ZB, q1ZT, q1State) : na
+Snap sn2 = m2 == 1 ? snN : m2 == 2 ? Snap.new(q2TOpen, q2TClose, q2C, q2Phase, q2Ev, q2Key, q2Status, q2RDir, q2BoDir, q2BoKind, q2CB, q2CT, q2FB, q2FT, q2VR, q2N, q2LinkKey, q2LinkOv, q2Warm, q2EB, q2ET, q2TT, q2TB, q2X, q2O, q2ZB, q2ZT, q2State) : na
+Snap sn3 = m3 == 1 ? snN : m3 == 2 ? Snap.new(q3TOpen, q3TClose, q3C, q3Phase, q3Ev, q3Key, q3Status, q3RDir, q3BoDir, q3BoKind, q3CB, q3CT, q3FB, q3FT, q3VR, q3N, q3LinkKey, q3LinkOv, q3Warm, q3EB, q3ET, q3TT, q3TB, q3X, q3O, q3ZB, q3ZT, q3State) : na
 
 // @function Whether a slot has a new slot bar on this execution (concept §7.4): its tOpen differs from lastEvent.
 // @param s The slot. It is only read.
@@ -1786,6 +2394,42 @@ fvrBand(Slot s, box bx, array<float> st, int b, int j, int rightT, color col) =>
             shown := true
     if not shown
         fvrHide(bx)
+
+// Drawn zone (concept §3.9): the number of ranges per slot whose zone levels are kept.
+int FVR_ZONE_KEPT = 64
+
+// @function One slot bar of the drawn zone (concept §3.9). The engine computes the zone and exports its levels with the
+// per-bar fields; the chart side keeps them per range. The step only reads the slot, so the renderer and
+// the commit of a bar get the same values.
+// @param s The slot. It is only read; its zone fields hold the slot bar before.
+// @param sn The slot bar's fields.
+// @returns [key, zB, zT] after the bar, as in the slot's zone fields.
+fvrZoneStep(Slot s, Snap sn) =>
+    int key = s.zKey
+    float zB = s.zB
+    float zT = s.zT
+    if sn.status == FVR_ST_FORMING or sn.status == FVR_ST_PENDING
+        key := sn.key
+        zB := sn.zB
+        zT := sn.zT
+    [key, zB, zT]
+
+// @function The zone levels of the current range on this chart bar (concept §3.9): after the step of a new slot bar,
+// else the committed ones.
+// @param s The slot. It is only read.
+// @param sn The slot's fields on this chart bar.
+// @returns [key, zB, zT]: the range the levels belong to, its bottom level and its top level; a level is na if the
+// zone has none on that side.
+fvrZoneNow(Slot s, Snap sn) =>
+    int key = s.zKey
+    float zB = s.zB
+    float zT = s.zT
+    if fvrFresh(s, sn)
+        [k, b, t] = fvrZoneStep(s, sn)
+        key := k
+        zB := b
+        zT := t
+    [key, zB, zT]
 
 // ---- Point of control (concept §10.8): per range, the price with the most volume among the range's own chart bars ----
 int   FVR_POC_BUF  = 5000   // chart bars kept for the volume rows
@@ -1906,8 +2550,64 @@ fvrPocOf(Slot s, int key) =>
                 break
     [p, w]
 
+// @function The zone levels kept for a range (concept §3.9).
+// @param s The slot. It is only read.
+// @param key The range's key.
+// @returns [zB, zT]: the bottom and the top level; na if the zone has none on that side or the range is not kept.
+fvrZoneOf(Slot s, int key) =>
+    float zB = na
+    float zT = na
+    int size = array.size(s.zKeys)
+    if size > 0
+        for i = size - 1 to 0
+            if array.get(s.zKeys, i) == key
+                zB := array.get(s.zBots, i)
+                zT := array.get(s.zTops, i)
+                break
+    [zB, zT]
+
+// The room a range's label takes at its corner, in chart bars, and how far from the label's price a tap number can stand
+// and still be covered by the text, in units of V_r. Both are estimates: Pine does not know the chart's zoom.
+int   FVR_TAG_BARS = compact ? 32 : 52
+float FVR_TAG_NEAR = 0.75
+
+// @function The price at which a range's label keeps clear of the range's own tap numbers (concept §10.6). Numbers at
+// the label's corner push it out to the wick of the furthest of them; numbers much further out than the label do not.
+// @param st The state array. It is only read.
+// @param b The offset of the range's record in st.
+// @param p0 The offset of the first tap point in st.
+// @param nPts The number of tap points in st; 0 if no numbers are drawn.
+// @param above true for a label above the box (top taps), false for one below it (bottom taps).
+// @param t0 The start of the time span the label covers.
+// @param t1 The end of that span.
+// @param edge The edge of the box at which the label stands.
+// @returns [y, near]: the label's price and whether a number stands there, so that the text needs an empty line.
+fvrTagRoom(array<float> st, int b, int p0, int nPts, bool above, int t0, int t1, float edge) =>
+    float key = array.get(st, b + FVR_RC_KEY)
+    int n = int(array.get(st, b + (above ? FVR_RC_TAPS_T : FVR_RC_TAPS_B)))
+    float reach = FVR_TAG_NEAR * array.get(st, b + FVR_RC_VR)
+    float y = edge
+    bool near = false
+    bool again = nPts > 0 and n > 0
+    while again
+        again := false
+        int k = 0
+        for j = 0 to nPts - 1
+            int p = p0 + j * (1 + FVR_PT_SIZE)
+            if array.get(st, p) == key and (array.get(st, p + 1) > 0) == above
+                k += 1
+                float t = array.get(st, p + 2)
+                float wick = array.get(st, p + 4)
+                if k <= n and t >= t0 and t <= t1 and math.abs(wick - y) <= reach
+                    near := true
+                    if above ? wick > y : wick < y
+                        y := wick
+                        again := true
+    [y, near]
+
 // @function Places a range's label at its box (concept §10.6): above the top left corner, or in the compact view at the
-// slot's own corner (see fvrPoolTag). The time is clamped to the first chart bar, as for the boxes.
+// slot's own corner (see fvrPoolTag). The time is clamped to the first chart bar, as for the boxes. Where a tap number
+// stands at that corner, the text moves out by one line (see fvrTagRoom).
 // @param s The slot. It is only read.
 // @param lb The pooled label.
 // @param left The range's start time.
@@ -1918,10 +2618,17 @@ fvrPocOf(Slot s, int key) =>
 // @param col The range's colour, for the text in the compact view.
 // @param txt The label's text.
 // @param tip The label's tooltip.
-fvrTag(Slot s, label lb, int left, int right, float top, float bottom, int fade, color col, string txt, string tip) =>
+// @param st The state array. It is only read.
+// @param b The offset of the range's record in st.
+// @param p0 The offset of the first tap point in st.
+// @param nPts The number of tap points in st; 0 if no numbers are drawn.
+fvrTag(Slot s, label lb, int left, int right, float top, float bottom, int fade, color col, string txt, string tip, array<float> st, int b, int p0, int nPts) =>
     int corner = compact ? s.num : 1
-    label.set_xy(lb, math.max(corner == 3 ? right : left, firstTime), corner == 2 ? bottom : top)
-    label.set_text(lb, txt)
+    int x = math.max(corner == 3 ? right : left, firstTime)
+    int bar = timeframe.in_seconds(timeframe.period) * 1000
+    [y, near] = fvrTagRoom(st, b, p0, nPts, corner != 2, corner == 3 ? x - FVR_TAG_BARS * bar : x - bar, corner == 3 ? x + bar : x + FVR_TAG_BARS * bar, corner == 2 ? bottom : top)
+    label.set_xy(lb, x, y)
+    label.set_text(lb, not near ? txt : corner == 2 ? " \n" + txt : txt + "\n ")
     label.set_tooltip(lb, tip)
     if compact
         label.set_textcolor(lb, color.new(col, fade))
@@ -1962,14 +2669,16 @@ fvrTagHide(label lb) =>
     label.set_text(lb, "")
     label.set_tooltip(lb, "")
 
-// @function The tooltip of a range's label (concept §10.6): its state, length, impulse, edges, taps and POC, and for an
-// ended range whether price has come back.
+// @function The tooltip of a range's label (concept §10.6): its state, length, impulse, edges, drawn zone, taps and POC,
+// and for an ended range whether price has come back.
 // @param s The slot. It is only read.
 // @param st The state array. It is only read.
 // @param b The offset of the range's record in st.
+// @param dB The bottom of the range's box.
+// @param dT The top of the range's box.
 // @param inside true for an ended range that price is in again (compact view).
 // @returns The text, one fact per line.
-fvrTip(Slot s, array<float> st, int b, bool inside) =>
+fvrTip(Slot s, array<float> st, int b, float dB, float dT, bool inside) =>
     int status = int(array.get(st, b + FVR_RC_STATUS))
     int rel = int(array.get(st, b + FVR_RC_REL))
     string boSide = array.get(st, b + FVR_RC_BODIR) > 0 ? "up" : "down"
@@ -1978,6 +2687,8 @@ fvrTip(Slot s, array<float> st, int b, bool inside) =>
     string tip = s.label + " range, " + state
     tip += "\n" + str.tostring(array.get(st, b + FVR_RC_N)) + " bars after " + (array.get(st, b + FVR_RC_RDIR) > 0 ? "an up" : "a down") + " impulse"
     tip += "\n" + iBounds + " " + str.tostring(iB, format.mintick) + " - " + str.tostring(iT, format.mintick)
+    if dT > iT or dB < iB
+        tip += "\nDrawn zone " + str.tostring(dB, format.mintick) + " - " + str.tostring(dT, format.mintick)
     tip += "\nTaps " + str.tostring(array.get(st, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(st, b + FVR_RC_TAPS_B)) + " (top/bottom)"
     [poc, pocRow] = fvrPocOf(s, int(array.get(st, b + FVR_RC_KEY)))
     if not na(poc)
@@ -2002,20 +2713,64 @@ fvrTip(Slot s, array<float> st, int b, bool inside) =>
                 tip += "\nOverlaps the " + s.label + " range from " + str.format_time(int(lk), "yyyy-MM-dd HH:mm", syminfo.timezone) + " (" + str.tostring(math.round(array.get(st, b + FVR_RC_L1OV + 2 * j) * 100)) + "%)"
     tip
 
+// @function Places the tap numbers of one range (concept §10.9): its counted taps per side, numbered in order, at the bar
+// where the market turned, above that bar's high for the top and below its low for the bottom. The first taps of a side
+// are the counted ones; a running visit that has not turned yet is the last one. Points before the first chart bar are
+// left out.
+// @param s The slot. Its pooled marks are changed.
+// @param st The state array. It is only read.
+// @param b The offset of the range's record in st.
+// @param p0 The offset of the first tap point in st.
+// @param nPts The number of tap points in st.
+// @param col The colour of the marks.
+// @param used The number of pooled marks placed so far on this render.
+// @returns The number of pooled marks placed after this range.
+fvrTapMarks(Slot s, array<float> st, int b, int p0, int nPts, color col, int used) =>
+    float key = array.get(st, b + FVR_RC_KEY)
+    int nT = int(array.get(st, b + FVR_RC_TAPS_T))
+    int nB = int(array.get(st, b + FVR_RC_TAPS_B))
+    int kT = 0
+    int kB = 0
+    int u = used
+    if nPts > 0
+        for j = 0 to nPts - 1
+            int p = p0 + j * (1 + FVR_PT_SIZE)
+            if array.get(st, p) == key and u < array.size(s.tapTags)
+                bool top = array.get(st, p + 1) > 0
+                kT += top ? 1 : 0
+                kB += top ? 0 : 1
+                int k = top ? kT : kB
+                int n = top ? nT : nB
+                int t = int(array.get(st, p + 2))
+                if k <= n and t >= firstTime
+                    label lb = array.get(s.tapTags, u)
+                    label.set_xy(lb, t, array.get(st, p + 4))
+                    label.set_style(lb, top ? label.style_label_down : label.style_label_up)
+                    label.set_text(lb, str.tostring(k))
+                    label.set_textcolor(lb, col)
+                    label.set_tooltip(lb, s.label + " " + (top ? "top" : "bottom") + " tap " + str.tostring(k) + " of " + str.tostring(n) + "\nTurned at close " + str.tostring(array.get(st, p + 3), format.mintick) + ", " + str.format_time(t, "yyyy-MM-dd HH:mm", "UTC") + " UTC")
+                    u += 1
+    u
+
 // @function Draws one slot from its state array (concept §10.1, §6.3): the candidate outline, the current range with its
 // second boundary and bands, and the ended ranges with theirs. Untested ended ranges are solid, tested and accepted ones
-// dashed, consumed ones dotted and cut. A range linked by the FORMING current range has a 2 px border. A range's text
-// is a label at its box (§10.6). With "Past ranges" set to "Edge lines", an ended range's box covers its own bars only,
-// and two lines carry its edges on to the right. In the compact view (§10.7) the labels are short, the boxes have no
-// text, a past range has solid lines, strong while price has not come back to it and faint afterwards, and consumed ones
-// have no edge lines. A past range that price is in again (the slot's last close lies between its edges, or the current
-// range is linked to it) stands out most: full strength, 2 px lines and a fill between its edge lines. With "Colours"
-// set to "Breakout direction", an ended range and a range with an unconfirmed breakout take their colour from
-// fvrRangeColor. Every range has a dashed line at its point of control (§10.8).
+// dashed, consumed ones dotted and cut. A range linked by the FORMING current range has a 2 px border. With "Enlarged
+// zone" on, a range's box shows its drawn zone (§3.9), and a dotted outline shows the current range's active edges where
+// the zone is larger. A range's text is a label at its box (§10.6), and its taps are numbered (§10.9). With "Past ranges"
+// set to "Edge lines", an ended range's box covers its own bars only, and two lines carry its edges on to the right. In
+// the compact view (§10.7) the labels are short, the boxes have no text, a past range has solid lines, strong while price
+// has not come back to it and faint afterwards, and consumed ones have no edge lines. A past range that price is in again
+// (the slot's last close lies in its drawn zone, or the current range is linked to it) stands out most: full strength,
+// 2 px lines and a fill between its edge lines. With "Colours" set to "Breakout direction", an ended range and a range
+// with an unconfirmed breakout take their colour from fvrRangeColor. Every range has a dashed line at its point of
+// control (§10.8).
 // @param s The slot. Its rendered version is updated.
 // @param st The state array. It is only read.
+// @param zKey The key of the range the current zone levels belong to.
+// @param zB The current range's bottom zone level; na if there is none.
+// @param zT The current range's top zone level; na if there is none.
 // @param px The close of the slot's last bar.
-fvrRender(Slot s, array<float> st, float px) =>
+fvrRender(Slot s, array<float> st, int zKey, float zB, float zT, float px) =>
     s.rendered := array.get(st, 0)
     bool showSecond = boundsSecond >= 0 and boundsSecond != bounds
     // Candidate outline: open of s to the close of the candidate's last bar (§3.5).
@@ -2028,6 +2783,10 @@ fvrRender(Slot s, array<float> st, float px) =>
     // The current range is the first record while it is FORMING or PENDING (§7.3).
     int nRec = int(array.get(st, 11))
     int b0 = FVR_HEADER_SIZE
+    // The tap points follow the records and one reserved float (§7.3).
+    int pAt = FVR_HEADER_SIZE + nRec * FVR_RECORD_SIZE + 1
+    int nPts = int(array.get(st, pAt))
+    int used = 0
     bool hasCur = nRec > 0 and array.get(st, b0 + FVR_RC_STATUS) <= FVR_ST_PENDING
     if hasCur
         int key = int(array.get(st, b0 + FVR_RC_KEY))
@@ -2041,13 +2800,23 @@ fvrRender(Slot s, array<float> st, float px) =>
         string taps = iShowTaps ? ", taps " + str.tostring(tapsT) + "/" + str.tostring(tapsB) + (tapsT >= iMature and tapsB >= iMature ? ", mature" : "") : ""
         string inOld = not na(array.get(st, b0 + FVR_RC_L1KEY)) ? ", in old value" : ""
         [bB, bT] = fvrLedEdges(st, b0, bounds)
-        fvrPlace(s.rangeBox, key, endT, bT, bB)
+        bool zoned = iZone and key == zKey
+        float dB = zoned and not na(zB) ? math.min(bB, zB) : bB
+        float dT = zoned and not na(zT) ? math.max(bT, zT) : bT
+        fvrPlace(s.rangeBox, key, endT, dT, dB)
+        if dT > bT or dB < bB
+            fvrPlace(s.innerBox, key, endT, bT, bB)
+            fvrStyle(s.innerBox, compact ? color.new(curCol, 40) : curCol, line.style_dotted, 1, 100, "", text.align_top)
+        else
+            fvrHide(s.innerBox)
         fvrStyle(s.rangeBox, curCol, pending ? line.style_dashed : line.style_solid, 2, 80, "", text.align_top)
         string boSide = array.get(st, b0 + FVR_RC_BODIR) > 0 ? "up" : "down"
         string nBars = str.tostring(array.get(st, b0 + FVR_RC_N)) + " bars"
         string txtFull = pending ? s.label + " breakout " + boSide + ", unconfirmed" : s.label + " forming, " + nBars + taps + mig + inOld
         string txtShort = (tagTf ? s.label + " · " : "") + (pending ? "breakout " + boSide + "?" : nBars + (iShowTaps ? " · taps " + str.tostring(tapsT) + "/" + str.tostring(tapsB) + (tapsT >= iMature and tapsB >= iMature ? " · mature" : "") : ""))
-        fvrTag(s, s.curTag, key, endT, bT, bB, 0, curCol, compact ? txtShort : txtFull, fvrTip(s, st, b0, false))
+        fvrTag(s, s.curTag, key, endT, dT, dB, 0, curCol, compact ? txtShort : txtFull, fvrTip(s, st, b0, dB, dT, false), st, b0, pAt + 1, iShowTaps ? nPts : 0)
+        if iShowTaps
+            used := fvrTapMarks(s, st, b0, pAt + 1, nPts, curCol, used)
         [curPoc, curPocRow] = fvrPocOf(s, key)
         if not na(curPoc)
             fvrEdgeLine(s.curPoc, key, endT, curPoc, true, curCol, line.style_dashed, 1)
@@ -2064,6 +2833,7 @@ fvrRender(Slot s, array<float> st, float px) =>
     else
         fvrHide(s.rangeBox)
         fvrHide(s.otherBox)
+        fvrHide(s.innerBox)
         fvrTagHide(s.curTag)
         fvrLineHide(s.curPoc)
         for j = 0 to FVR_MAX_LINKS - 1
@@ -2074,6 +2844,8 @@ fvrRender(Slot s, array<float> st, float px) =>
     bool curForming = hasCur and int(array.get(st, b0 + FVR_RC_STATUS)) == FVR_ST_FORMING
     float curL1 = curForming ? array.get(st, b0 + FVR_RC_L1KEY) : na
     float curL2 = curForming ? array.get(st, b0 + FVR_RC_L2KEY) : na
+    // The colour of each ended range's tap numbers, as its label's.
+    array<color> markCols = array.new<color>()
     for i = 0 to array.size(s.ledBoxes) - 1
         box mb = array.get(s.ledBoxes, i)
         box ob = array.get(s.ledOthers, i)
@@ -2084,24 +2856,27 @@ fvrRender(Slot s, array<float> st, float px) =>
             int key = int(array.get(st, b + FVR_RC_KEY))
             int right = int(array.get(st, b + (consumed ? FVR_RC_CUT : FVR_RC_END)))
             [lB, lT] = fvrLedEdges(st, b, bounds)
+            [gB, gT] = fvrZoneOf(s, key)
+            float dTop = iZone and not na(gT) ? math.max(lT, gT) : lT
+            float dBot = iZone and not na(gB) ? math.min(lB, gB) : lB
             bool edgeLines = iPast == "Edge lines"
             int ownEnd = int(array.get(st, b + FVR_RC_END))
             string edgeStyle = compact or rel == FVR_REL_UNTESTED ? line.style_solid : consumed ? line.style_dotted : line.style_dashed
             int edgeWidth = key == curL1 or key == curL2 ? 2 : 1
             // Compact view: a past range is strong while price has not come back to it and faint afterwards.
             bool untouched = rel == FVR_REL_UNTESTED
-            // Price is in the range again: the slot's last close lies between its edges, or the current range is linked to it.
-            bool active = compact and not consumed and (edgeWidth == 2 or (px >= lB and px <= lT))
+            // Price is in the range again: the slot's last close lies in its drawn zone, or the current range is linked to it.
+            bool active = compact and not consumed and (edgeWidth == 2 or (px >= dBot and px <= dTop))
             int fade = not compact or active ? 0 : untouched ? 20 : 72
             int drawWidth = active ? 2 : edgeWidth
             color base = fvrRangeColor(s, int(array.get(st, b + FVR_RC_STATUS)), array.get(st, b + FVR_RC_BODIR))
             color edgeCol = color.new(base, fade)
             int fill = not compact ? (untouched ? 88 : 92) : active and not edgeLines ? 78 : untouched or active ? 88 : 95
             linefill.set_color(array.get(s.ledFills, i), color.new(base, not (compact and edgeLines) or consumed ? 100 : active ? 78 : untouched ? 92 : 95))
-            fvrPlace(mb, key, edgeLines ? ownEnd : right, lT, lB)
+            fvrPlace(mb, key, edgeLines ? ownEnd : right, dTop, dBot)
             if edgeLines and not (compact and consumed)
-                fvrEdgeLine(array.get(s.ledLines, 2 * i), key, right, lT, consumed, edgeCol, edgeStyle, drawWidth)
-                fvrEdgeLine(array.get(s.ledLines, 2 * i + 1), key, right, lB, consumed, edgeCol, edgeStyle, drawWidth)
+                fvrEdgeLine(array.get(s.ledLines, 2 * i), key, right, dTop, consumed, edgeCol, edgeStyle, drawWidth)
+                fvrEdgeLine(array.get(s.ledLines, 2 * i + 1), key, right, dBot, consumed, edgeCol, edgeStyle, drawWidth)
             else
                 fvrLineHide(array.get(s.ledLines, 2 * i))
                 fvrLineHide(array.get(s.ledLines, 2 * i + 1))
@@ -2110,7 +2885,8 @@ fvrRender(Slot s, array<float> st, float px) =>
                 fvrEdgeLine(array.get(s.ledPocs, i), key, ownEnd, poc, true, color.new(base, not compact or untouched or active ? 0 : consumed ? 60 : 40), line.style_dashed, 1)
             else
                 fvrLineHide(array.get(s.ledPocs, i))
-            fvrTag(s, array.get(s.ledTags, i), key, ownEnd, lT, lB, untouched or active ? 0 : 40, base, (compact ? (tagTf ? s.label + " · " : "") : s.label + ", ") + str.tostring(array.get(st, b + FVR_RC_N)) + " bars" + (compact and iShowTaps ? " · taps " + str.tostring(array.get(st, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(st, b + FVR_RC_TAPS_B)) : ""), fvrTip(s, st, b, active))
+            array.push(markCols, color.new(base, compact and not (untouched or active) ? 40 : 0))
+            fvrTag(s, array.get(s.ledTags, i), key, ownEnd, dTop, dBot, untouched or active ? 0 : 40, base, (compact ? (tagTf ? s.label + " · " : "") : s.label + ", ") + str.tostring(array.get(st, b + FVR_RC_N)) + " bars" + (compact and iShowTaps ? " · taps " + str.tostring(array.get(st, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(st, b + FVR_RC_TAPS_B)) : ""), fvrTip(s, st, b, dBot, dTop, active), st, b, pAt + 1, iShowTaps ? nPts : 0)
             box.set_extend(mb, consumed or edgeLines ? extend.none : extend.right)
             fvrStyle(mb, edgeCol, edgeStyle, drawWidth, fill, "", text.align_top)
             if showSecond
@@ -2131,6 +2907,28 @@ fvrRender(Slot s, array<float> st, float px) =>
             fvrLineHide(array.get(s.ledPocs, i))
             for j = 0 to FVR_MAX_LINKS - 1
                 fvrHide(array.get(s.ledBands, i * FVR_MAX_LINKS + j))
+    // The tap numbers of the ended ranges, newest first, so that the pool serves the recent ranges first.
+    if iShowTaps and array.size(markCols) > 0
+        for i = array.size(markCols) - 1 to 0
+            used := fvrTapMarks(s, st, b0 + (first + i) * FVR_RECORD_SIZE, pAt + 1, nPts, array.get(markCols, i), used)
+    if used < array.size(s.tapTags)
+        for u = used to array.size(s.tapTags) - 1
+            fvrTagHide(array.get(s.tapTags, u))
+
+// ---- The start of the trading day (concept §8.6), for "Breakout alerts: not in the first 6 hours" ----
+int FVR_DAY_EARLY = 6 * 3600000   // the first 6 hours of a trading day, in ms
+// A trading day runs from 17:00 to 17:00 New York.
+int dayNum = dayofmonth(time + 7 * 3600000, "America/New_York")
+bool dayNew = dayNum != dayNum[1]
+bool dayTrack = timeframe.isintraday and timeframe.in_seconds() <= 3600
+// The chart bar before. The bar of a requested timeframe closed with it, so its messages are judged there.
+int tClosePrev = time_close[1]
+var int dayStart = na
+if dayTrack and (dayNew or na(dayStart))
+    dayStart := time
+int dayStartPrev = dayStart[1]
+bool boEarly = iSkipEarly and dayTrack and not na(dayStart) and time_close - dayStart < FVR_DAY_EARLY
+bool boEarlyPrev = iSkipEarly and dayTrack and not na(dayStartPrev) and tClosePrev - dayStartPrev < FVR_DAY_EARLY
 
 // ---- Alerts (concept §8) ----
 // @function Formats a price with the symbol's tick precision.
@@ -2202,15 +3000,6 @@ fvrPullStep(Slot s, Snap sn) =>
             outX := na
     [x, o, outer, outN, outX]
 
-// @function The pullback part of a message, such as " | pullback 54%" (concept §8.5).
-// @param s The slot. It is only read.
-// @param sn The slot bar's fields, with a range.
-// @returns The text, or an empty string if the range's impulse is not known.
-fvrPullback(Slot s, Snap sn) =>
-    [x, o, outer, outN, outX] = fvrPullStep(s, sn)
-    float back = sn.rDir * (x - fvrFurther(sn.rDir, outer, fvrOriginEdge(sn))) / math.abs(x - o)
-    na(back) ? "" : " | pullback " + str.tostring(math.round(math.max(back, 0) * 100)) + "%"
-
 // @function Builds the alert messages of one slot bar (concept §8.2, §8.4), one per line. Ranges with fewer than
 // iAlertBars joined bars send none.
 // @param s The slot. It is only read; its prev fields hold the slot bar before.
@@ -2225,24 +3014,38 @@ fvrMessages(Slot s, Snap sn) =>
         string tapCounts = "taps " + str.tostring(sn.tapsT) + "/" + str.tostring(sn.tapsB)
         string tapPart = iShowTaps ? " | " + tapCounts : ""
         // The length and the pullback of the range. Without a range they are not used.
-        string bars = str.tostring(sn.n) + " bars" + fvrPullback(s, sn)
+        // The pullback (concept §8.5) in whole percent of the impulse, at least 0; na if the impulse is not known.
+        [impX, impO, outer, outN, outX] = fvrPullStep(s, sn)
+        float back = sn.rDir * (impX - fvrFurther(sn.rDir, outer, fvrOriginEdge(sn))) / math.abs(impX - impO)
+        int pull = na(back) ? na : math.round(math.max(back, 0) * 100)
+        string bars = str.tostring(sn.n) + " bars" + (na(pull) ? "" : " | pullback " + str.tostring(pull) + "%")
         bool longNow = sn.status != FVR_ST_NONE and sn.n >= iAlertBars
         // The same range was long enough on the slot bar before. Joined bars and tap counts never fall within a range.
         bool longBefore = sn.key == s.prevKey and s.prevN >= iAlertBars
         // Maturity (concept §1.1) is a chart-side label: at least iMature taps on each side.
         bool matureNow = sn.status != FVR_ST_NONE and sn.tapsT >= iMature and sn.tapsB >= iMature
-        if iAlertForm and sn.status == FVR_ST_FORMING and longNow and not longBefore
-            msg := fvrJoin(msg, head + "NEW RANGE after " + (sn.rDir > 0 ? "an UP" : "a DOWN") + " impulse | " + bars + " | " + fvrEdges(aB, aT) + tapPart + (na(sn.linkKey) ? "" : " | overlaps a former range (" + str.tostring(math.round(sn.linkOv * 100)) + "%)"))
-        if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and longNow and not (s.prevMature and longBefore)
-            msg := fvrJoin(msg, head + "RANGE MATURE | " + bars + " | " + fvrEdges(aB, aT) + " | " + tapCounts)
-        if iAlertBo and longNow and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN)) and (not iBoMature or matureNow)
+        // A reopened range (§4.5) is not announced again.
+        bool reopened = fvrHasFlag(sn.ev, FVR_EV_REOPEN)
+        if iAlertForm and sn.status == FVR_ST_FORMING and longNow and not longBefore and not reopened
+            string txt = head + "NEW RANGE after " + (sn.rDir > 0 ? "an UP" : "a DOWN") + " impulse | " + bars + " | " + fvrEdges(aB, aT) + tapPart + (na(sn.linkKey) ? "" : " | overlaps a former range (" + str.tostring(math.round(sn.linkOv * 100)) + "%)")
+            msg := fvrJoin(msg, txt)
+        if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and longNow and not (s.prevMature and longBefore) and (na(s.matureKey) or sn.key != s.matureKey)
+            string txt = head + "RANGE MATURE | " + bars + " | " + fvrEdges(aB, aT) + " | " + tapCounts
+            msg := fvrJoin(msg, txt)
+        // The first 6 hours of the trading day (§8.6); a requested timeframe is judged at the chart bar before.
+        bool early = s.mode == 2 ? boEarlyPrev : boEarly
+        bool boSent = iAlertBo and not early and longNow and (not iBoMature or matureNow)
+        if boSent and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN))
             string side = (sn.boDir > 0 ? "UP" : "DOWN") + ", " + (sn.boDir == sn.rDir ? "with" : "against") + " the impulse"
             string kind = sn.boKind == 1 ? "strong bar" : sn.boKind == 3 ? "two bars" : "impulse"
-            msg := fvrJoin(msg, head + "BREAKOUT " + side + " | range of " + bars + " | " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + " | " + kind)
-        if iAlertBo and longBefore and fvrHasFlag(sn.ev, FVR_EV_FAILED) and (not iBoMature or s.prevMature)
+            string txt = head + "BREAKOUT " + side + " | range of " + bars + " | " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + " | " + kind
+            msg := fvrJoin(msg, txt)
+        bool failSent = iAlertBo and iAlertFail and not early and longBefore and (not iBoMature or s.prevMature)
+        if failSent and fvrHasFlag(sn.ev, FVR_EV_FAILED)
             // The frozen edges, direction and length are the ones of the slot bar before: the failed bar can join and
             // move the edges, and it can break out again.
-            msg := fvrJoin(msg, head + "BREAKOUT " + (s.prevBoDir > 0 ? "UP" : "DOWN") + " FAILED, price is back inside | " + fvrEdges(s.prevB, s.prevT) + " | close " + fvrPrice(sn.c))
+            string txt = head + "BREAKOUT " + (s.prevBoDir > 0 ? "UP" : "DOWN") + " FAILED, price is back inside | " + fvrEdges(s.prevB, s.prevT) + " | close " + fvrPrice(sn.c)
+            msg := fvrJoin(msg, txt)
         // Price in former range (§6.1): one line per ended range first entered on this slot bar. The state is exported
         // on every confirmed live bar and on the arrival bar of a requested slot, so it is there whenever the alert can
         // be sent.
@@ -2250,10 +3053,12 @@ fvrMessages(Slot s, Snap sn) =>
             int nRec = int(array.get(sn.state, 11))
             for i = 0 to nRec - 1
                 int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
-                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen and array.get(sn.state, b + FVR_RC_N) >= iAlertBars
+                bool longRec = array.get(sn.state, b + FVR_RC_N) >= iAlertBars
+                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen and longRec
                     [oB, oT] = fvrLedEdges(sn.state, b, bounds)
                     string oTaps = iShowTaps ? " | taps " + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_B)) : ""
-                    msg := fvrJoin(msg, head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range of " + str.tostring(array.get(sn.state, b + FVR_RC_N)) + " bars, ended " + fvrSpan(sn.tClose - array.get(sn.state, b + FVR_RC_END)) + " ago | close " + fvrPrice(sn.c) + oTaps)
+                    string txt = head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range of " + str.tostring(array.get(sn.state, b + FVR_RC_N)) + " bars, ended " + fvrSpan(sn.tClose - array.get(sn.state, b + FVR_RC_END)) + " ago | close " + fvrPrice(sn.c) + oTaps
+                    msg := fvrJoin(msg, txt)
     msg
 
 // @function Commits a slot bar after its confirmed chart execution (concept §11.8, step 5): lastEvent, the values the
@@ -2268,12 +3073,32 @@ fvrCommit(Slot s, Snap sn) =>
     s.outer := outer
     s.outN := outN
     s.outX := outX
+    // The drawn zone (§3.9): its levels after this slot bar, kept per range for the ended ranges.
+    [zKey, zB, zT] = fvrZoneStep(s, sn)
+    s.zKey := zKey
+    s.zB := zB
+    s.zT := zT
+    if sn.status == FVR_ST_FORMING or sn.status == FVR_ST_PENDING
+        int zLast = array.size(s.zKeys) - 1
+        if zLast >= 0 and array.get(s.zKeys, zLast) == zKey
+            array.set(s.zBots, zLast, zB)
+            array.set(s.zTops, zLast, zT)
+        else
+            array.push(s.zKeys, zKey)
+            array.push(s.zBots, zB)
+            array.push(s.zTops, zT)
+            if array.size(s.zKeys) > FVR_ZONE_KEPT
+                array.shift(s.zKeys)
+                array.shift(s.zBots)
+                array.shift(s.zTops)
     s.lastEvent := sn.tOpen
     s.last := sn
     s.prevB := fvrPick(bounds, sn.cB, sn.fB, sn.eB)
     s.prevT := fvrPick(bounds, sn.cT, sn.fT, sn.eT)
     s.prevBoDir := sn.boDir
     s.prevMature := sn.status != FVR_ST_NONE and sn.tapsT >= iMature and sn.tapsB >= iMature
+    if s.prevMature and sn.status == FVR_ST_FORMING and sn.n >= iAlertBars
+        s.matureKey := sn.key
     s.prevKey := sn.key
     s.prevN := sn.n
     int shown = sn.ev
@@ -2308,24 +3133,24 @@ plotshape(fvrHasFlag(mk1, FVR_EV_BREAKOUT_UP), "Breakout up (TF 1)", shape.trian
 plotshape(fvrHasFlag(mk1, FVR_EV_BREAKOUT_DOWN), "Breakout down (TF 1)", shape.triangledown, location.abovebar, dirColours ? iColDown : iColor1, size = size.small, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk1, FVR_EV_FAILED), "Breakout failed (TF 1)", shape.xcross, location.abovebar, iColor1, size = size.tiny, display = display.all - display.status_line)
 plotshape(not compact and (fvrHasFlag(mk1, FVR_EV_LEFT) or fvrHasFlag(mk1, FVR_EV_DISSOLVED) or fvrHasFlag(mk1, FVR_EV_STALE)), "Range ended quietly (TF 1)", shape.circle, location.abovebar, iColor1, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk1, FVR_EV_TAP_TOP), "Tap top (TF 1)", "•", location.abovebar, iColor1, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk1, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 1)", "•", location.belowbar, iColor1, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk1, FVR_EV_TAP_TOP), "Tap top (TF 1)", "•", location.abovebar, iColor1, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk1, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 1)", "•", location.belowbar, iColor1, size = size.tiny, display = display.all - display.status_line)
 plotshape((not compact or iAlertRe) and fvrHasFlag(mk1, FVR_EV_REENTRY), "Re-entry (TF 1)", shape.flag, location.belowbar, iColor1, size = size.tiny, display = display.all - display.status_line)
 plotshape(not compact and fvrHasFlag(mk2, FVR_EV_FORMING), "Range forming (TF 2)", shape.diamond, location.belowbar, iColor2, size = size.tiny, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk2, FVR_EV_BREAKOUT_UP), "Breakout up (TF 2)", shape.triangleup, location.belowbar, dirColours ? iColUp : iColor2, size = size.small, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk2, FVR_EV_BREAKOUT_DOWN), "Breakout down (TF 2)", shape.triangledown, location.abovebar, dirColours ? iColDown : iColor2, size = size.small, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk2, FVR_EV_FAILED), "Breakout failed (TF 2)", shape.xcross, location.abovebar, iColor2, size = size.tiny, display = display.all - display.status_line)
 plotshape(not compact and (fvrHasFlag(mk2, FVR_EV_LEFT) or fvrHasFlag(mk2, FVR_EV_DISSOLVED) or fvrHasFlag(mk2, FVR_EV_STALE)), "Range ended quietly (TF 2)", shape.circle, location.abovebar, iColor2, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk2, FVR_EV_TAP_TOP), "Tap top (TF 2)", "•", location.abovebar, iColor2, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk2, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 2)", "•", location.belowbar, iColor2, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk2, FVR_EV_TAP_TOP), "Tap top (TF 2)", "•", location.abovebar, iColor2, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk2, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 2)", "•", location.belowbar, iColor2, size = size.tiny, display = display.all - display.status_line)
 plotshape((not compact or iAlertRe) and fvrHasFlag(mk2, FVR_EV_REENTRY), "Re-entry (TF 2)", shape.flag, location.belowbar, iColor2, size = size.tiny, display = display.all - display.status_line)
 plotshape(not compact and fvrHasFlag(mk3, FVR_EV_FORMING), "Range forming (TF 3)", shape.diamond, location.belowbar, iColor3, size = size.tiny, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk3, FVR_EV_BREAKOUT_UP), "Breakout up (TF 3)", shape.triangleup, location.belowbar, dirColours ? iColUp : iColor3, size = size.small, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk3, FVR_EV_BREAKOUT_DOWN), "Breakout down (TF 3)", shape.triangledown, location.abovebar, dirColours ? iColDown : iColor3, size = size.small, display = display.all - display.status_line)
 plotshape(fvrHasFlag(mk3, FVR_EV_FAILED), "Breakout failed (TF 3)", shape.xcross, location.abovebar, iColor3, size = size.tiny, display = display.all - display.status_line)
 plotshape(not compact and (fvrHasFlag(mk3, FVR_EV_LEFT) or fvrHasFlag(mk3, FVR_EV_DISSOLVED) or fvrHasFlag(mk3, FVR_EV_STALE)), "Range ended quietly (TF 3)", shape.circle, location.abovebar, iColor3, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk3, FVR_EV_TAP_TOP), "Tap top (TF 3)", "•", location.abovebar, iColor3, size = size.tiny, display = display.all - display.status_line)
-plotchar(iShowTaps and fvrHasFlag(mk3, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 3)", "•", location.belowbar, iColor3, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk3, FVR_EV_TAP_TOP), "Tap top (TF 3)", "•", location.abovebar, iColor3, size = size.tiny, display = display.all - display.status_line)
+plotchar(not compact and iShowTaps and fvrHasFlag(mk3, FVR_EV_TAP_BOTTOM), "Tap bottom (TF 3)", "•", location.belowbar, iColor3, size = size.tiny, display = display.all - display.status_line)
 plotshape((not compact or iAlertRe) and fvrHasFlag(mk3, FVR_EV_REENTRY), "Re-entry (TF 3)", shape.flag, location.belowbar, iColor3, size = size.tiny, display = display.all - display.status_line)
 
 // ---- Debug output (concept §10.4) ----
@@ -2404,7 +3229,8 @@ fvrRenderSlot(Slot s, Snap sn) =>
     // In debug mode the native state comes after every bar (for the checks of §3.6); it is still drawn on the export bar only.
     bool exportBar = s.mode == 2 or not iDebug or barstate.islast or barstate.islastconfirmedhistory
     if s.mode > 0 and exportBar and not na(sn) and not na(sn.state) and array.get(sn.state, 0) != s.rendered
-        fvrRender(s, sn.state, sn.c)
+        [zKey, zB, zT] = fvrZoneNow(s, sn)
+        fvrRender(s, sn.state, zKey, zB, zT, sn.c)
         if iDebug
             fvrDbgLedger(s, sn.state, int(dCnt) - 1)
 
@@ -2491,7 +3317,7 @@ fvrCheckBar(Slot s, Snap sn) =>
         if p.status == FVR_ST_PENDING and sn.status == FVR_ST_PENDING and not (same and fvrSame(sn.eB, p.eB) and fvrSame(sn.eT, p.eT))
             fvrWarn(0, s.label, sn.tOpen, "pending range changed: " + fvrEdgeText(p.cB, p.cT, p.fB, p.fT, p.eB, p.eT, p.n) + " -> " + fvrEdgeText(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.n))
         bool noJoin = fvrHasFlag(sn.ev, FVR_EV_EXCURSION) or fvrHasFlag(sn.ev, FVR_EV_NOJOIN)
-        if noJoin and p.status == FVR_ST_FORMING and sn.status == FVR_ST_FORMING and not fvrHasFlag(sn.ev, FVR_EV_FAILED) and not same
+        if noJoin and p.status == FVR_ST_FORMING and sn.status == FVR_ST_FORMING and not fvrHasFlag(sn.ev, FVR_EV_FAILED) and not fvrHasFlag(sn.ev, FVR_EV_MOVED) and not same
             fvrWarn(3, s.label, sn.tOpen, "range changed on a bar that does not join: " + fvrEdgeText(p.cB, p.cT, p.fB, p.fT, p.eB, p.eT, p.n) + " -> " + fvrEdgeText(sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.n))
 
 // @function The checks of a slot's state array (concept §3.6): I3 for every record, I4, and I2 for ended records against
@@ -2537,14 +3363,14 @@ fvrCheckState(Slot s, array<float> st, int t) =>
                         fvrWarn(0, s.label, t, "ended record " + str.format_time(int(array.get(sig, j * 10)), "yyyy-MM-dd HH:mm", "UTC") + " changed: " + fvrEdgeText(array.get(s.ledSig, i * 10 + 3), array.get(s.ledSig, i * 10 + 4), array.get(s.ledSig, i * 10 + 5), array.get(s.ledSig, i * 10 + 6), array.get(s.ledSig, i * 10 + 7), array.get(s.ledSig, i * 10 + 8), array.get(s.ledSig, i * 10 + 9)) + " -> " + fvrEdgeText(array.get(sig, j * 10 + 3), array.get(sig, j * 10 + 4), array.get(sig, j * 10 + 5), array.get(sig, j * 10 + 6), array.get(sig, j * 10 + 7), array.get(sig, j * 10 + 8), array.get(sig, j * 10 + 9)))
     s.ledSig := sig
 
-// @function The confirmed-execution work of one slot (concept §11.8, step 5): the POC of a new slot bar (§10.8), render
-// on a new state version, the debug rows and log, then the commit of a new slot bar.
+// @function The confirmed-execution work of one slot (concept §11.8, step 5): render on a new state version, the debug
+// rows and log, then the commit of a new slot bar.
 // @param s The slot. Changed in place.
 // @param sn The slot's fields on this chart bar.
 // @param fresh Whether the fields are new on this bar.
 // @param dbgEvents The debug event rows. Changed in place.
 fvrSlotConfirmed(Slot s, Snap sn, bool fresh, array<string> dbgEvents) =>
-    // The POC of a new slot bar comes first, so the renderer draws it on the same bar.
+    // The POC (§10.8) of a new slot bar comes first, so the renderer draws it on the same bar.
     if fresh
         fvrPocStep(s, sn)
     fvrRenderSlot(s, sn)
@@ -2644,7 +3470,7 @@ fvrStatusRow(table t, int row, Slot s, Snap sn) =>
         table.cell(t, 3, row, n, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_right)
         table.cell(t, 4, row, ev, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left)
 
-var table stTable = table.new(iTablePos == "Bottom right" ? position.bottom_right : iTablePos == "Bottom left" ? position.bottom_left : position.top_right, 5, 4, border_width = 1, frame_color = color.new(chart.fg_color, 70), border_color = color.new(chart.fg_color, 85))
+var table stTable = table.new(iTablePos == "Bottom right" ? position.bottom_right : iTablePos == "Bottom left" ? position.bottom_left : position.top_right, 5, 5, border_width = 1, frame_color = color.new(chart.fg_color, 70), border_color = color.new(chart.fg_color, 85))
 if iShowTable and barstate.islast
     int row = 0
     if not compact
@@ -2662,3 +3488,4 @@ if iShowTable and barstate.islast
         row += 1
     if s3.mode != 0
         fvrStatusRow(stTable, row, s3, sn3)
+        row += 1

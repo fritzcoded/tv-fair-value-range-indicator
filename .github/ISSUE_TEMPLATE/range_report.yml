@@ -1,0 +1,57 @@
+name: Range or alert looks wrong
+description: A range, an edge, a tap or an alert is missing, wrong or surprising.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please check that screenshots don't show your account name, positions or balances."
+  - type: input
+    id: symbol
+    attributes:
+      label: Symbol
+      description: With its exchange or broker. Prices differ between data feeds.
+      placeholder: OANDA:EURUSD
+    validations:
+      required: true
+  - type: input
+    id: timeframe
+    attributes:
+      label: Timeframe
+      description: The chart's timeframe. If the range belongs to a higher timeframe, name that one as well.
+      placeholder: 15m
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: Time of the range
+      description: Its first and last bar, with the time zone.
+      placeholder: 2026-12-01 18:00 to 2026-12-02 15:00 UTC
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: What does the indicator show?
+      description: For an alert, paste its text.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: It stands in the header of the script.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: inputs
+    attributes:
+      label: Changed inputs
+      description: Only the inputs that differ from the defaults.

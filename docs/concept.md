@@ -1,6 +1,6 @@
-# Fair Value Range Indicator: Concept
+# Impulse Fair Value Range: Concept
 
-This document specifies version 1 of the indicator: what it computes, in which order, with which defaults, and how it is verified. It is the reference for `src/fair_value_range.pine`. Rules are changed here first and then in the code.
+This document specifies version 1 of the indicator "Impulse Fair Value Range" (short title FVR): what it computes, in which order, with which defaults, and how it is verified. It is the reference for `src/fair_value_range.pine`. Rules are changed here first and then in the code.
 
 **Scope of version 1**
 
@@ -14,7 +14,7 @@ This document specifies version 1 of the indicator: what it computes, in which o
 - Every threshold is a multiple of the volatility unit V or of the range unit V_r (section 1), never points, pips or percent of price. Two tick floors guard against degenerate data: V is at least 4 ticks, and a Core must be at least 2 ticks tall to form.
 - t counts bars of the slot's own timeframe. o_t, h_t, l_t and c_t are that bar's open, high, low and close.
 - The walk-through numbers (12.6) are screen pixels digitised from a screenshot. They are not prices.
-- D1 to D21 refer to the decisions at the end of this document.
+- D1 to D31 refer to the decisions at the end of this document.
 
 ## 1. Definitions
 
@@ -36,14 +36,17 @@ This document specifies version 1 of the indicator: what it computes, in which o
 | Joined bar | A bar whose body, true range, high and low belong to a candidate or range. |
 | Core | [cBot, cTop]: the dense zone of the joined bodies (3.3). |
 | Full | [fBot, fTop]: the lowest low and highest high of the joined bars. |
-| Tap | One visit of the close to the top or bottom quarter of a range. The next tap on the same side needs a close back at or beyond the midline (3.7). |
-| Taps (tap envelope) | [eB, eT]: the widest zone the Core has covered, moved out to levels that two taps have reached (3.7). |
+| Tap | One turn at an edge of the drawn zone: the close visits the top or bottom quarter of the zone, then comes back to its midline or leaves on the other side (3.7). |
+| Taps (tap envelope) | [eB, eT]: the widest zone the Core has covered, moved out to levels that two visits have reached (3.7). |
+| Returned move | A move of closes outside the active edges that came back inside, with or without a breakout. The second one on a side moves that edge (3.8). |
+| Drawn zone | The active edges, moved out to the levels of short moves outside (3.9). It is the box on the chart and the zone at which taps are counted. No breakout, alert or overlap uses it. |
 | Mature range | A range with at least N taps on each side (input, default 3). Maturity is a chart-side label and an optional alert filter; it changes no engine rule. |
-| Active edges | [B, T]: Core, Taps or Full, chosen by the Boundaries input. They are used for drawing, breakouts, overlap, relevance and alerts. |
+| Active edges | [B, T]: Core, Taps or Full, chosen by the Boundaries input. They are used for breakouts, returned moves, overlap, relevance and alerts. |
 | Acceptance zone | [zLo, zHi]: closes inside it may join a forming range (3.4). |
 | Range record | rec: the largest absolute close-to-close move since s (4.1). |
 | Ledger | The engine's list of a slot's ended ranges, with their relevance and links (section 5). |
-| State array | The engine's exported state: phase, candidate, current range and ledger (7.3). The chart side draws from it. |
+| Reopened range | A range whose confirmed breakout came back soon and not from far. It continues as the same range (4.5). |
+| State array | The engine's exported state: phase, candidate, current range, ledger and tap points (7.3). The chart side draws from it. |
 
 ### 1.2 Units
 
@@ -71,12 +74,14 @@ tau    = 0.25                                           (buffer, in units of V o
 
 | Kind | Values | Scope |
 |---|---|---|
-| Phase | WARMUP, IDLE, IMPULSE, CANDIDATE, FORMING, EXIT | one per slot engine |
+| Phase | WARMUP, IDLE, IMPULSE, CANDIDATE, FORMING | one per slot engine |
 | Range status | FORMING, PENDING, BROKEN, LEFT, DISSOLVED, STALE | one per range |
 | Relevance | UNTESTED, TESTED, ACCEPTED, CONSUMED (EXPIRED ranges are deleted) | one per ended range |
 | Event | flags such as IMPULSE, FORMING, BREAKOUT_DOWN, REENTRY (11.3) | per slot bar |
 
-A slot has at most one range that is FORMING or PENDING. All its other ranges have ended and sit in the ledger.
+A slot has at most one range that is FORMING or PENDING. All its other ranges have ended and sit in the ledger. One of them can be taken back as the current range for a short time after its breakout (4.5).
+
+While a range is PENDING, the phase already belongs to the next cycle (IMPULSE or CANDIDATE, 4.2).
 
 ## 2. Impulse detection
 
@@ -108,8 +113,7 @@ An impulse fires if at least one window qualifies. N* is the qualifying N with t
 | IMPULSE | V_t | detect an opposite impulse |
 | CANDIDATE | V_r of the candidate | an opposite impulse cancels the candidate |
 | FORMING | V_r of the range | breakout by impulse (4.1) |
-| FORMING, on a strong-bar or two-bar breakout bar | V_t | does the breakout bar complete an impulse (4.2) |
-| EXIT | V_t | start the next cycle after a strong-bar or two-bar breakout (4.2) |
+| FORMING, on a strong-bar or two-bar breakout bar | V_t | does the breakout bar also complete an impulse (only for the IMPULSE event, 4.2) |
 
 At the top of every bar, unconditionally, the engine builds cw from the history of its own close parameter. Entries before the first counted bar are na. The scan takes cw as an argument and keeps no state or history of its own. It may therefore be called conditionally and several times per bar, and every call sees the same closes.
 
@@ -131,12 +135,12 @@ Reference check (12.6, V = 67 px): at #7, window N = 3 qualifies with 235 px = 3
 ### 3.1 Order of evaluation per slot bar
 
 1. Compute TR, V and cw (every bar, no conditions).
-2. If the phase is WARMUP, switch to IDLE once V exists, then process the bar normally. Bars that are not counted change nothing.
-3. Update the relevance of ended ranges (5.3).
-4. If a range is PENDING, run the pending check (4.3). FAILED switches the phase to FORMING for step 5.
-5. Apply the rules of the current phase (3.2). The first matching rule wins. A FORMING bar that is an excursion, a no-join or a join then updates the taps (3.7).
-6. If a range is FORMING, update its overlap links (6.2).
-7. Apply expiry and retention (5.4). If a range is FORMING or PENDING, update rec (4.1).
+2. A range that ended on the previous bar leaves the current-range fields; it is in the ledger since then. If the phase is WARMUP, switch to IDLE once V exists, then process the bar normally. Bars that are not counted change nothing.
+3. Update the relevance of ended ranges (5.3). Then run the reopening check (4.5).
+4. Follow a move outside the active edges (3.8), with the edges and the status before this bar's rules. Then, if a range is PENDING, run the pending check (4.3). FAILED switches the phase to FORMING for step 5.
+5. Apply the rules of the current phase (3.2). The first matching rule wins. A FORMING bar that is an excursion, a no-join or a join then updates the tap envelope (3.7). After that, a returned move that ended in step 4 moves the edge, if the range is still FORMING (3.8).
+6. If a range is FORMING, update its overlap links (6.2). If a range is FORMING or PENDING, update its drawn zone (3.9) and count its taps (3.7).
+7. A range that ended on this bar enters the ledger. Apply expiry and retention (5.4). If a range is FORMING or PENDING, update rec (4.1).
 8. Output the per-bar fields and, on the export bar, the state array (7.3).
 
 The native engine runs these steps on every execution. Rollback discards everything except the closing execution (7.2).
@@ -151,7 +155,7 @@ The native engine runs these steps on every execution. Rollback discards everyth
 |---|---|---|---|
 | 1 | impulse with U = V fires in -d | d = -d; O from the scan; X = c_t | IMPULSE |
 | 2 | d * (c_t - X) > 0 | X = c_t | none |
-| 3 | d * (X - c_t) > 0.5 * abs(X - O) | IDLE | CANCEL |
+| 3 | d * (X - c_t) > 0.55 * abs(X - O) | IDLE | CANCEL |
 | 4 | otherwise | CANDIDATE with s = t; bar t joins (n = 1) | CANDIDATE |
 
 **CANDIDATE**
@@ -160,9 +164,9 @@ The native engine runs these steps on every execution. Rollback discards everyth
 |---|---|---|---|
 | 1 | d * (c_t - X) >= 0.75 * V_t | IMPULSE; X = c_t; candidate discarded | RESTART |
 | 2 | impulse with U = V_r fires in -d | IMPULSE(-d); O from the scan; X = c_t; discarded | CANCEL, IMPULSE |
-| 3 | d * (X - c_t) > 0.5 * abs(X - O) | IDLE; discarded | CANCEL |
+| 3 | d * (X - c_t) > 0.55 * abs(X - O) | IDLE; discarded | CANCEL |
 | 4 | otherwise | if d * (c_t - X) > 0, X = c_t; bar t joins; then rules 5 and 6 | none |
-| 5 | n >= M, ER_cand <= 0.5, Core not empty and at least 2 ticks tall, cross >= 2 | FORMING; key = open time of s | FORMING |
+| 5 | n >= M, ER_cand <= 0.5, Core not empty and at least 2 ticks tall, cross >= 2, and no range is PENDING or was confirmed on this bar | FORMING; key = open time of s | FORMING |
 | 6 | n >= 4M | IDLE; discarded | CANCEL |
 
 ```
@@ -175,7 +179,7 @@ cross   = #{ j in s+1 .. t : sgn(c_j - mid) != sgn(c_{j-1} - mid) },  sgn(x) = +
 
 | # | Condition | Action | Events |
 |---|---|---|---|
-| 1 | breakout (4.1) | range PENDING and frozen; slot enters IMPULSE or EXIT (4.2) | BREAKOUT_UP or _DOWN, plus BO_IMPULSE or IMPULSE |
+| 1 | breakout (4.1) | range PENDING and frozen; slot enters IMPULSE (4.2) | BREAKOUT_UP or _DOWN, plus BO_IMPULSE or IMPULSE |
 | 2 | c_t > max(zHi, T + tau * V_r) or c_t < min(zLo, B - tau * V_r) | excursion; the bar does not join. If at least M of the last 2M FORMING bars were excursions, the range ends LEFT, unless the exit is deferred. After LEFT the slot goes IDLE, or stays in the cycle after a quiet continuation (4.4) | EXCURSION; LEFT or DEFER |
 | 3 | n >= 300, or t - s + 1 >= 600 | STALE; slot IDLE; the bar does not join | STALE |
 | 4 | c_t outside [zLo, zHi] (not possible in Core mode) | the bar does not join and does not count as an excursion | NOJOIN |
@@ -183,22 +187,15 @@ cross   = #{ j in s+1 .. t : sgn(c_j - mid) != sgn(c_{j-1} - mid) },  sgn(x) = +
 
 The excursion window holds the last 2M bars evaluated by rules 2, 4 and 5. It is cleared on FORMING and on FAILED.
 
-**EXIT (direction sigma, after a strong-bar or two-bar breakout)**
-
-| # | Condition | Action | Events |
-|---|---|---|---|
-| 1 | impulse with U = V fires in sigma | IMPULSE(sigma); X = c_t; O stays the far edge | IMPULSE |
-| 2 | impulse with U = V fires in -sigma | IMPULSE(-sigma); O from the scan; X = c_t | IMPULSE |
-| 3 | 8th bar in EXIT | IDLE | CANCEL |
-
 Rationale:
 
-- **50% cancel:** a pullback deeper than half the impulse means the move was rejected.
+- **55% cancel:** a pullback clearly deeper than half the impulse means the move was rejected. Up to 0.9.3 the limit was 50%. One labelled range was cancelled at 51% (12.7, D26).
 - **Restart at 0.75 V:** a close that far beyond the old extreme shows the impulse is still running. Smaller probes belong to the pause but still move X. Up to M7 the threshold was tau = 0.25 V. On the labelled cases that restarted the candidate inside the pause, so ranges began 4 to 11 bars late (12.7, D18).
 - **M = 6:** the shortest length that forms both reference ranges without a false one. At M = 5, r2 forms early with a narrow envelope and ends LEFT at #57. At M = 4 the #38 bounce forms (12.6.13).
 - **Rotation:** a pause rotates around its middle, while a counter-move travels end to end. Two crossings reject a six-bar bounce (S19); both reference ranges have 2.
 - **ER_cand <= 0.5:** closes that still travel efficiently are a slow continuation.
 - **4M timeout:** a pause unsettled after four minimum lengths is no longer the reaction to this impulse.
+- **One range at a time:** a candidate that could form while the breakout before it is PENDING keeps its bars and forms after the confirmation. With M = 6 and 5 pending bars this cannot happen; it matters from M = 5 down.
 - **M of the last 2M:** a range that price has left for half its recent bars is over. Counting only consecutive excursions let a range survive by joining one bar in six.
 - **Age cap:** n counts only joined bars, so without the cap a range mostly traded outside could live for thousands of bars.
 - **NOJOIN:** in Full mode the zone can lie inside the Full box, and a close inside the box must not count as leaving (S18). In Taps mode the same applies to a close inside the buffer just beyond a tap edge.
@@ -212,9 +209,11 @@ T_n    = max(2, min(ceil(0.25 * n), ceil(0.5 * P_n)))          coverage threshol
 cBot   = lowest bLo_i with cov(bLo_i) >= T_n;  cTop = highest bHi_i with cov(bHi_i) >= T_n
 fBot, fTop = lowest low and highest high of the joined bars
 density floor: once n >= 2M, the range dissolves if P_n < ceil(n / 8)
+learned edges: cBot = min(cBot, floor),  cTop = max(cTop, ceiling)                (3.8, 4.5; only if they exist)
 ```
 
 - The Core is empty only when no two bodies overlap. Otherwise fBot <= cBot <= cTop <= fTop. A thinner patch inside the Core does not split it.
+- The learned edges do not enter the test for an empty Core or the density floor.
 - P_n is attained at a body low. Body lows and highs are kept in two sorted arrays, so each cov(p) needs two binary searches.
 
 - **Why a peak-relative threshold:** coverage counts the bodies crossing a price. In a persistent range that count stays far below a fixed share of all bars, so the 25% rule shrank the Core to a sliver (S16). The 25% share still caps the threshold in short ranges. On r1 both rules agree on every bar, and the Core matches the marked zone (872 to 1002 px) within 2 px.
@@ -233,8 +232,8 @@ Closes outside the zone never join. They count as excursions only if they are al
 
 ### 3.5 Live update and shift code
 
-- After each joined bar, the Core and Full are recomputed from all joined bars. Their edges can move in both directions. The tap envelope only grows (3.7).
-- Excursion, no-join, stale and breakout bars never change the Core, Full, n or the TR sample. Excursion and no-join bars can change the taps and, through a completed tap, the tap envelope (3.7).
+- After each joined bar, the Core and Full are recomputed from all joined bars. Their edges can move in both directions, but the Core always covers the learned edges (3.8). The tap envelope only grows (3.7).
+- Excursion, no-join, stale and breakout bars never change the Core, Full, n or the TR sample. Excursion and no-join bars can change the tap envelope (3.7), the drawn zone (3.9) and the tap counts. A returned move can move an edge on any bar on which the range stays FORMING (3.8).
 - The forming box runs from the open of s to the close of the last joined bar. The candidate box runs from the open of s to the close of the candidate's last bar. The live bar is never drawn into either.
 
 The shift code is set on every bar that joins a FORMING range, including the forming bar itself (code 0 there). Candidate bars carry no shift code.
@@ -243,18 +242,18 @@ The shift code is set on every bar that joins a FORMING range, including the for
 |---|---|---|---|---|---|---|---|
 | Meaning | T rose | T fell | B rose | B fell | migrating up | migrating down | other boundary changed |
 
-"Shifted" means one of bits 1 to 8 is set. There is no hysteresis. Bit 64 means: in Core mode Full changed, in Full mode the Core changed, in Taps mode the Core or Full changed. A tap edge that moves on a bar that does not join is not flagged. The migration test runs when n >= 2M and n - M >= nForm (n at the forming bar). It compares R, the Core of the last M joined bodies under the rule of 3.3, with E, the committed Core after joined bar n - M. If less than half of R's height lies inside E, it sets bit 16 when R's midpoint is above E's, and bit 32 otherwise. If R has zero height, the test asks whether R lies outside E.
+"Shifted" means one of bits 1 to 8 is set. There is no hysteresis. Bit 64 means: in Core mode Full changed, in Full mode the Core changed, in Taps mode the Core or Full changed. An edge that moves on a bar that does not join, or through a returned move, is not flagged; a returned move has its own event (MOVED). The migration test runs when n >= 2M and n - M >= nForm (n at the forming bar). It compares R, the Core of the last M joined bodies under the rule of 3.3, with E, the committed Core after joined bar n - M. If less than half of R's height lies inside E, it sets bit 16 when R's midpoint is above E's, and bit 32 otherwise. If R has zero height, the test asks whether R lies outside E.
 
 ### 3.6 Invariants (checked in debug mode)
 
 | # | Invariant |
 |---|---|
 | I1 | The confirmed output for slot bar t depends only on slot bars up to t. |
-| I2 | Once a range leaves FORMING, its edges and n never change again, and its status changes only from PENDING to BROKEN, or back to FORMING by FAILED within 3 bars, which resumes the same range. Only ledger fields (relevance, cut, age) change after the end. |
+| I2 | Once a range leaves FORMING, its edges and n never change again, and its status changes only from PENDING to BROKEN, or back to FORMING: by FAILED within 5 bars (4.3), or by a reopening within 24 bars of the breakout bar (4.5). Both resume the same range. Only ledger fields (relevance, cut, age) change after the end. |
 | I3 | fBot <= cBot <= cTop <= fTop, and eB <= cBot and cTop <= eT. |
 | I4 | At most one FORMING or PENDING range per slot. |
-| I5 | A bar that does not join changes only the excursion window, rec and the taps (3.7). |
-| I6 | Each key emits FORMING exactly once. |
+| I5 | A bar that does not join changes only the excursion window, rec, the tap envelope, the drawn zone and the tap counts, unless it ends a returned move that moves an edge (MOVED, 3.8). |
+| I6 | Each key emits FORMING exactly once. A reopened range emits REOPEN instead. |
 | I7 | The chart side changes drawings, markers and its own state only in confirmed executions, and draws only from exported state. |
 | I8 | Each slot bar's events are applied at most once, and exactly once when the slot bar and the slot bar after it each contain a chart bar. A requested slot bar is applied on the first chart bar of the next slot bar, so a gap in the chart's data that covers a whole slot bar drops the events of the slot bar before it. This affects history only; the slot's own state is unaffected. |
 
@@ -265,7 +264,7 @@ The shift code is set on every bar that joins a FORMING range, including the for
 | I2 | While the range stays PENDING with the same key, cBot, cTop, fBot, fTop, eB, eT and n are unchanged. Every ended record of the native state keeps its end, status, edges (Core, Full, Taps) and n from bar to bar. |
 | I3 | On every slot bar with a FORMING or PENDING range, and for every record of the native state. |
 | I4 | The native state holds at most one FORMING or PENDING record, and only as its first record. |
-| I5 | On an EXCURSION or NOJOIN bar on which the range stays FORMING with the same key, without FAILED, the Core, Full and n are unchanged. V_r is not compared: it follows V on every bar (1.2). |
+| I5 | On an EXCURSION or NOJOIN bar on which the range stays FORMING with the same key, without FAILED and MOVED, the Core, Full and n are unchanged. V_r is not compared: it follows V on every bar (1.2). |
 | I6 | No key emits FORMING twice. The slot keeps the last 50 formed keys. |
 | I8 | Native: the committed slot bar is the chart bar itself. Requested, from the second commit on: its tOpen is greater than lastEvent (at most once). If its tOpen is later than the previous arrival bar, slot bars were skipped; that is allowed only across a gap in the chart's data, so the chart bar before the arrival must lie before the committed slot bar (exactly once). |
 
@@ -277,37 +276,90 @@ Two rule checks run with them: V is at least 4 ticks (native slot, §1.2), and a
 
 ### 3.7 Taps and the tap envelope
 
-A tap is a visit of the close to the outer quarter of the range. Taps are counted per side, and their levels can move the tap envelope E = [eB, eT] outward. E is the third boundary variant ("Taps"), next to Core and Full.
+A tap is a visit of the close to the outer quarter of the range, followed by a turn. The engine follows visits in two places:
+
+- **The tap envelope** E = [eB, eT] follows visits of its own outer quarters and moves outward to levels that two visits have reached. E is the third boundary variant ("Taps"), next to Core and Full.
+- **The tap counts** follow visits of the outer quarters of the drawn zone (3.9), the box that the user sees. They are shown, exported and used for maturity (1.1). They change no edge.
+
+**Visits.** For a zone [zB, zT]:
 
 ```
-w   = 0.25 * (eT - eB)         tap band
-mid = (eB + eT) / 2            midline
-top band:    c_t >= eT - w     bottom band: c_t <= eB + w
+w   = 0.25 * (zT - zB)         tap band
+mid = (zB + zT) / 2            midline
+top band:    c_t >= zT - w     bottom band: c_t <= zB + w
 ```
 
-Each side has a tap count, an armed flag (armed at the start), the level of its running tap and at most one pending level. Every FORMING bar that is an excursion, a no-join or a join (rules 2, 4 and 5 of 3.2, except a bar on which the range ends) is evaluated once per side, with E, w and mid as committed after t-1:
+Each side has an armed flag (armed at the start), the number of visits, and the level of its running visit. A close is evaluated once per side:
 
-| # | Condition | Action | Events |
-|---|---|---|---|
-| 1 | the close is in the side's band and the side is armed | a tap starts: count + 1; the side is disarmed; level = c_t | TAP_TOP or TAP_BOTTOM |
-| 2 | the close is in the band and the side is disarmed | the running tap continues: level = the more extreme of level and c_t | none |
-| 3 | the close is at or beyond the midline, away from the side (top: c_t <= mid; bottom: c_t >= mid), and the side is disarmed | the tap is complete and the side is armed again. If its level lies beyond the edge: with a pending level of that side within tau * V_r, the edge moves out to the outer of the two levels and the pending level is cleared; otherwise the level becomes the pending level | none |
+| # | Condition | Action |
+|---|---|---|
+| 1 | the close is in the side's band and the side is armed | a visit starts: number + 1; the side is disarmed; level = c_t |
+| 2 | the close is in the band and the side is disarmed | the running visit continues: level = the more extreme of level and c_t |
+| 3 | the close is at or beyond the midline, away from the side (top: c_t <= mid; bottom: c_t >= mid), and the side is disarmed | the visit is complete and the side is armed again |
 
-Further rules:
+**Tap envelope.** Every FORMING bar that is an excursion, a no-join or a join (rules 2, 4 and 5 of 3.2, except a bar on which the range ends) is evaluated with E as committed after t-1:
 
-- **Start:** at FORMING, E is the forming Core. The candidate's closes are then replayed in bar order with the rules above, so a range starts with the taps of its first bars. TAP flags on the forming bar refer to the forming bar itself.
-- **Joined bars:** after the tap rules, eB = min(eB, cBot) and eT = max(eT, cTop) with the new Core. A pending level that no longer lies beyond the edge is dropped. E never shrinks.
-- **Failed breakout:** on FAILED, before the bar is evaluated, the breakout side gets a tap as in rules 1 and 2. Its level is the most extreme close since the breakout bar.
-- **Frozen:** breakout bars and PENDING bars are not evaluated. The counts and E freeze with the range.
-- **Taps mode:** E is the active boundary. In Core and Full mode, E and the counts are computed in the same way and exported, but they change no rule.
+- **Events:** a visit that starts emits TAP_TOP or TAP_BOTTOM.
+- **Pairing:** each side has at most one pending level. If a completed visit's level lies beyond the edge and a pending level of that side lies within tau * V_r of it, the edge moves out to the outer of the two levels and the pending level is cleared. Otherwise the level becomes the pending level.
+- **Start:** at FORMING, E is the forming Core. The candidate's closes are then replayed in bar order. TAP flags on the forming bar refer to the forming bar itself.
+- **Joined bars:** after the visit rules, eB = min(eB, cBot) and eT = max(eT, cTop) with the new Core. A pending level that no longer lies beyond the edge is dropped. E never shrinks.
+- **Failed breakout, reopening:** before the bar is evaluated, the breakout side gets a visit as in rules 1 and 2. Its level is the most extreme close since the breakout bar.
+- **Frozen:** breakout bars and PENDING bars are not evaluated.
+- **Taps mode:** E is the active boundary. In Core and Full mode, E is computed in the same way and exported, but it changes no rule.
+
+**Tap counts.** The visits are followed at the drawn zone after the bar:
+
+- **Closes:** every close of the range counts: those of its candidate bars and every bar on which the range is FORMING or PENDING, whether it joins or not.
+- **Counted turns:** a visit counts as a tap once it is complete (rule 3), or once price has left the range on the other side. "Left" means an unconfirmed or confirmed breakout, or the exit side of LEFT. A running visit does not count, and neither does one that led out of the range on its own side.
+- **Recount:** when the drawn zone changes, all closes of the range are counted again with the new zone. A count can therefore fall.
+- **Tap point:** the bar with the most extreme close of the visit, the first one on a tie. The engine keeps its side, open time, close, and high (top) or low (bottom), for the numbers on the chart (10.9).
+- **End:** the counts and the points freeze when the range ends. A reopening continues them, and the furthest close of the excursion counts as one close of the range (4.5).
 
 Rationale:
 
 - **Quarter bands and the midline:** a tap is a touch and a turn. Counting every close near an edge counted one slow visit several times; requiring a close back in the other half between two taps counts rotations, as the forming test does.
-- **Completed taps move the edge:** a level counts only after price has turned away from it. A close that merely passes a pending level does not move the edge.
-- **Two taps, within tau * V_r:** one close beyond the edge is a spike. A second turn at the same level shows that the market accepts the wider range; the range's edge is then where price turned twice (S22).
+- **Counted at the box, and only after the turn (D27):** the owner reads taps off the box on the chart. Up to 0.9.3 the counts used E, which is not drawn in Core mode, and a tap counted on its first close. Numbers then stood at bars that did not look like a turn, and a breakout counted as a tap of its own side.
+- **Completed visits move the envelope's edge:** a level counts only after price has turned away from it. A close that merely passes a pending level does not move the edge.
+- **Two visits, within tau * V_r:** one close beyond the edge is a spike. A second turn at the same level shows that the market accepts the wider range; the range's edge is then where price turned twice (S22).
 - **E never shrinks:** an edge that was tested stays part of the range's history. In Taps mode a pullback to an old edge is therefore not a breakout, while Core mode signals it early.
-- **Counts change no rule:** a hard minimum tap count would suppress the reference breakout (r1 has 3 top taps and 2 bottom taps at #30). Maturity is a label and an optional alert filter (D13).
+- **Counts change no rule:** a hard minimum tap count would suppress the reference breakout (r1 has 3 top taps and 1 bottom tap at #30). Maturity is a label and an optional alert filter (D13).
+
+### 3.8 Returned moves
+
+Price often leaves a range and comes back. One such move is noise; the second one on the same side shows that the market accepts the wider range. The edge then moves.
+
+```
+U    = V_r while FORMING, vR while PENDING
+out  = +1 if c_t > T + tau * U;  -1 if c_t < B - tau * U;  0 otherwise        (edges after t-1)
+```
+
+- **Running move:** a close with out != 0 starts a move on that side or continues it. The move keeps its furthest close and the wick of that bar (high above, low below). A close on the other side starts a new move there, and the old one is dropped.
+- **End:** a close inside [B, T] ends the move; it is now a returned move. A close between an edge and its buffer neither continues nor ends it.
+- **Breakouts count too:** the move is followed while the range is PENDING. A failed breakout is a returned move.
+- **Level:** from the second returned move on one side, the level is the second-furthest of the furthest closes of all returned moves on that side. At least two moves have reached it.
+- **Effect:** if the range is still FORMING after the bar's rules (3.2), the level becomes a learned edge: a floor (below) or a ceiling (above) of the Core that stays for the rest of the range (3.3). The Full takes in the wick of the bar with that close, and the tap envelope takes in the new Core (3.7). Event MOVED, only if an edge has changed.
+- **All boundary modes:** the moves are judged at the active edges, and the Core, Full and tap envelope change in every mode.
+- **A new range** starts without returned moves. A reopened range keeps its own (4.5). An excursion that led to the reopening is not added.
+
+Rationale:
+
+- **Why the second move, and its level:** the owner's rule (D28). With one move, a spike would set the edge.
+- **Why the second-furthest:** two moves have reached this level. The furthest one was reached once.
+- **Why it applies to breakouts:** without the rule, a range whose edge lies too far inside sends the same failed breakout again and again.
+- **Cost:** in 24 markets the edge moves in 33% of the ranges (12.7). A slow, wide grind can drag the edge along (S4, 14.1).
+
+### 3.9 Drawn zone
+
+The box on the chart shows the range as a trader would draw it: with the levels that price tried for a moment. The drawn zone is [min(B, zoneB), max(T, zoneT)], with the active edges after the bar and two levels that may be missing.
+
+- **Outside the zone:** a close more than tau * V_r beyond the drawn zone. Such closes form a move on that side; its closes are counted and its furthest close is kept.
+- **Return:** a close inside the drawn zone ends the move. If it had at most 3 closes outside (FVR_ZONE_BARS) and no breakout, its furthest close becomes the zone's level on that side. A longer move, or one with a breakout, changes nothing.
+- **With a breakout:** a move is marked if the range is PENDING on one of its bars, or if a breakout or FAILED falls on one.
+- **Start:** a new range replays the closes of its candidate bars, with the edges and V_r of the bar on which it formed.
+- **Timing:** evaluated at the end of every bar on which the range is FORMING or PENDING, with the edges after the bar. The levels freeze with the range. A reopening continues them.
+- **Use:** the box, the edge lines and the label (10.1), the tap counts (3.7), and the question whether price is in a former range again (10.7). Breakouts, alerts, relevance and overlap use the active edges. The messages name the active edges.
+
+**Why a zone of its own (D27):** the owner's hand-drawn boxes include short spikes of closes. As breakout edges, those levels would delay breakouts; as a drawing they explain the taps. **Why at most 3 closes:** a longer stay outside is a trade at other prices, not a test of the edge. The returned moves (3.8) deal with those.
 
 ## 4. Breakout detection
 
@@ -342,14 +394,24 @@ rec includes every bar since s: candidate, joined, excursion, no-join, failed-br
 
 - The range freezes at the values committed after t-1. The breakout bar does not join, and vR = V_r of bar t.
 - The status becomes PENDING, with boDir = sigma, the breakout kind (strong bar, impulse or two bars) and k = 0. The breakout is a continuation if sigma = rDir, else a reversal.
-- The next cycle starts with X = c_t and O = the far active edge. A breakout by impulse enters IMPULSE(sigma) at once. After a strong-bar or two-bar breakout, the scan with U = V runs on the same bar: if it fires in sigma, the slot enters IMPULSE(sigma) and emits IMPULSE; otherwise it enters EXIT(sigma).
-- The breakout sends an alert and draws a marker.
+- The next cycle starts at once: the slot enters IMPULSE(sigma) with X = c_t and O = the far active edge.
+- **Events:** BO_IMPULSE if the impulse test decided. After a strong-bar or two-bar breakout the scan with U = V runs on the same bar and emits IMPULSE if it fires in sigma. Neither changes the phase.
+- The breakout draws a marker and can send an alert (8.2).
 
-**Why O is the far edge:** the 50% cancel then refers to the whole move out of value. **Why EXIT:** a new range must follow an abnormal move (requirement 2), and one strong bar, or two bars of 2 V_r together, is not necessarily one (S15).
+**Why O is the far edge:** the 55% cancel then refers to the whole move out of value. **Why the cycle starts at once (D26):** up to 0.9.3, a strong-bar or two-bar breakout led to a phase EXIT, in which an impulse had to fire within 8 bars. Clear ranges right after a breakout were missed that way. A breakout is itself the abnormal move that a new range must follow (S15).
 
 ### 4.3 Pending, failed and confirmed
 
-On each later bar while PENDING, k = k + 1. If the close is back inside (sigma = -1 and c_t >= B, or sigma = +1 and c_t <= T, using the frozen edges), the result is **FAILED**: the same range returns to FORMING with its frozen values, the next-cycle state is discarded, the excursion window is cleared, and bar t is evaluated with the FORMING rules. boDir and the breakout kind keep the failed breakout, so the FAILED alert can name its direction, until the next breakout replaces them. A failed breakout counts as a tap on its side (3.7). Otherwise, at k = 3, the result is **CONFIRMED**: the range becomes BROKEN and enters the ledger. No new range forms while a breakout is pending.
+On each later bar while PENDING, k = k + 1.
+
+- **FAILED:** the close is back inside (sigma = -1 and c_t >= B, or sigma = +1 and c_t <= T, using the frozen edges). The same range returns to FORMING with its frozen values, the next-cycle state is discarded, the excursion window is cleared, and bar t is evaluated with the FORMING rules.
+  - boDir and the breakout kind keep the failed breakout until the next breakout replaces them, so the FAILED alert can name its direction.
+  - A failed breakout counts as a visit for the tap envelope (3.7) and as a returned move (3.8).
+- **CONFIRMED:** otherwise, at k = 5. The range becomes BROKEN and enters the ledger.
+
+No new range forms while a breakout is pending, nor on the bar that confirms it (3.2).
+
+**Why 5 bars (D26):** up to 0.9.3 a breakout was confirmed after 3 bars. Price often came back on the fourth or fifth, and the range was already over. The longer wait also means that more breakouts are called failed: 34% instead of 23% (12.7). Within the first 3 bars the share is almost the same (24%).
 
 ### 4.4 Quiet endings
 
@@ -372,6 +434,33 @@ A deferred bar logs DEFER, and the breakout clauses can still signal (S14). Slow
 
 **Why:** on the real chart, a slow exit in the impulse's direction was followed by a clear range that the engine missed, because no new impulse fired. **Why only on the side of rDir:** a new range must follow an abnormal move. A slow exit against the impulse gives that move back; it is not one. The rule adds ranges in sideways data, so the suite rates rise slightly (12.5, D12).
 
+### 4.5 Reopening
+
+A confirmed breakout can still come back. If it does so soon and not from far, the old range continues instead of a new one beside it.
+
+When a range becomes BROKEN, the engine keeps its data. On each later bar, after the relevance step (5.3), the range reopens if all of these hold:
+
+- The bar is at most 24 bars after the breakout bar (FVR_REOPEN_BARS).
+- The last two closes lie inside its active edges.
+- No close since the breakout bar lay more than 2.0 V_r beyond the edge (FVR_REOPEN_FAR; the range's frozen V_r).
+- Its record is still in the ledger and not CONSUMED.
+
+If the time, the distance or the ledger condition fails, the range is dropped for good. The engine keeps one such range at a time: while one is kept, a later range that becomes BROKEN cannot reopen.
+
+**Effects:**
+
+- Event REOPEN. The status is FORMING again, with the key, n, rec, bodies, links and returned moves from the breakout, and the phase is FORMING. The bar is then evaluated with the FORMING rules.
+- **Edge:** the furthest close of the excursion becomes a learned edge on the breakout side (3.8). The Full takes in the lowest low or the highest high since the breakout bar on that side.
+- **Excursion:** its bars do not join. It counts as a visit for the tap envelope, and its furthest close counts as one close of the range for the taps (3.7).
+- **Ledger:** the range's record and all records after it leave the ledger. A range that has formed since, also the current one, and a candidate are discarded: they were part of the same trading.
+- **Alerts:** none. The range is not announced as new again (8.2).
+
+Rationale:
+
+- **Why:** on BTCUSD, price broke out of a range, was confirmed and came back an hour later. The chart then showed two ranges for what the owner sees as one (D29).
+- **Why two closes:** one close inside is a first return (REENTRY, 5.3). The second one is trading inside.
+- **Why the limits:** a breakout that went far, or that came back late, has done its work. The range is then a former range (S30, S31).
+
 ## 5. Historical ranges
 
 ### 5.1 One pass over history
@@ -387,7 +476,7 @@ The ledger is in the engine, so requested slots show ranges that formed before t
 
 ### 5.2 Ledger record
 
-A range enters its slot's ledger on CONFIRMED or on its quiet ending. Until then it lives in the engine's scalars and is exported as the first record. A record holds:
+A range enters its slot's ledger on CONFIRMED or on its quiet ending, and leaves it again if it reopens (4.5). Until then it lives in the engine's scalars and is exported as the first record. A record holds:
 
 - key, end time and cut time
 - status, relevance, rDir, boDir and breakout kind
@@ -498,7 +587,7 @@ Each slot has on/off, a timeframe ("Chart" means the chart's) and a colour. Slot
 
 ### 7.3 Per-bar fields and state array
 
-The engine returns 28 values, plus a debug vector (field 29: counted, cnt, TR, V, the scan with U = V, V_r, zLo, zHi, ER_cand, cross, retracement, candidate n, start, Core and rec). The debug output and the harness read it; request sites drop it. Requested slots receive fields 1 to 27 shifted by one slot bar.
+The engine returns 30 values, plus a debug vector (field 31: counted, cnt, TR, V, the scan with U = V, V_r, zLo, zHi, ER_cand, cross, retracement, candidate n, start, Core and rec). The debug output reads it; request sites drop it. Requested slots receive fields 1 to 29 shifted by one slot bar.
 
 | # | Field | # | Field | # | Field |
 |---|---|---|---|---|---|
@@ -514,15 +603,16 @@ The engine returns 28 values, plus a debug vector (field 29: counted, cnt, TR, V
 | # | Field | # | Field | # | Field |
 |---|---|---|---|---|---|
 | 25 | eTop (tap envelope) | 26 | taps top (int) | 27 | taps bottom (int) |
-| 28 | state (array<float>, export bar only) | | | | |
+| 28 | zone bottom level (3.9) | 29 | zone top level (3.9) | 30 | state (array<float>, export bar only) |
 
-Edges, tap counts, vR and n are the values after the bar, frozen after a breakout. The state array holds:
+Edges, tap counts, vR and n are the values after the bar, frozen after a breakout. The zone levels are na if the zone has no level of its own on that side, or if no range is FORMING or PENDING. The state array holds:
 
 | Part | Content |
 |---|---|
 | Header (12 floats) | version (tOpen of the last processed bar), phase, d, X, O, candidate start, end, low, high, n, warm, record count |
 | Records (28 floats each) | key, end, cut, status, relevance, rDir, boDir, boKind, cBot, cTop, fBot, fTop, vR, n, shift, final index, last acceptance index, insideRun, seen (1 up + 2 down), link1 key, ov, link2 key, ov, eBot, eTop, taps top, taps bottom, re-entry time. Link 1 has the larger ov. The current range comes first while FORMING or PENDING, then the ledger, oldest end first |
-| Debug tail | one float, always 0 (reserved) |
+| Reserved | one float, always 0 |
+| Tap points | their number, then 5 floats each: key of the range, side (1 top, -1 bottom), open time, close, and high or low of the bar. The current range's points come first, then those of the ledger, each in the order in which the visits started. The last point of a side can be a visit that does not count (3.7) |
 
 Timestamps in milliseconds are exact in 64-bit floats.
 
@@ -551,9 +641,9 @@ The early warning is opt-in and off by default, because it fires before the high
 ### 7.6 Budget
 
 - 3 request calls.
-- 84 of 127 tuple elements.
+- 90 of 127 tuple elements.
 - 5,000 slot bars per requested slot.
-- The state array holds at most 970 floats per slot and is returned on one slot bar.
+- The state array holds at most 12 + 31 * 28 + 2 = 882 floats per slot plus 5 per tap point, and is returned on one slot bar.
 
 ## 8. Alerts
 
@@ -567,22 +657,25 @@ Only `alert()` is used, because only it can carry the timeframe, edges and close
 |---|---|---|---|
 | FORMING | Alert: range forming | yes | diamond |
 | BREAKOUT_UP, BREAKOUT_DOWN | Alert: breakout | yes | triangle |
-| FAILED | Alert: breakout | yes | x-cross |
-| Range becomes mature (chart side, 1.1) | Alert: range mature | yes | none |
-| TAP_TOP, TAP_BOTTOM | Show taps | no | small dot above or below |
+| FAILED | Alert: failed breakout | yes, off by default; needs "Alert: breakout" | x-cross |
+| Range becomes mature (chart side, 1.1) | Alert: range mature | yes, off by default, once per range | none |
+| TAP_TOP, TAP_BOTTOM | Show taps | no | small dot above or below, detailed view only |
 | Early warning (parked, 7.5) | Alert: early warning | requested slots | square |
 | LEFT, DISSOLVED, STALE | none | no | circle |
 | REENTRY | Alert: price in former range | yes, off by default | flag |
+| REOPEN, MOVED | none | no | none; the box shows them |
 | all other events | none | no | Data Window and log in debug mode |
 
 **Minimum range bars for alerts (D22).** A range sends alerts only once it has at least N_alert joined bars (n, default 12). This is a chart-side filter: the engine, the boxes and the markers do not change.
-- **Range forming:** sent on the first bar on which the range is FORMING with n >= N_alert. That is the FORMING bar itself if the range forms with enough bars, otherwise a later one.
+- **Range forming:** sent on the first bar on which the range is FORMING with n >= N_alert. That is the FORMING bar itself if the range forms with enough bars, otherwise a later one. A reopened range (4.5) is not announced again.
 - **Breakout:** sent if n >= N_alert on the breakout bar. A breakout bar never joins, so this is the length of the range before it.
-- **Failed breakout:** sent if the breakout's range had n >= N_alert. The failed bar can join the range, so the comparison uses the bar before it.
-- **Range mature:** sent on the first bar on which the range is mature and n >= N_alert.
+- **Failed breakout:** sent only if "Alert: breakout" and "Alert: failed breakout" are both on, and if the breakout's range had n >= N_alert. The failed bar can join the range, so the comparison uses the bar before it.
+- **Range mature:** sent on the first bar on which the range is mature and n >= N_alert. It is sent once per range, also if a recount lowers the number of taps and it rises again (3.7).
 - **Price in former range:** sent for former ranges with n >= N_alert.
 
 With "Breakout alerts: mature ranges only", the BREAKOUT and FAILED alerts of a range that was not mature at its breakout are not sent. The markers stay.
+
+**Why failed breakouts are silent by default (D30):** a third of all breakouts fail under the rules of 1.0. An alert for each of them adds about a sixth to the number of messages (12.7), and the chart shows it anyway.
 
 ### 8.3 Timing and frequency
 
@@ -614,9 +707,9 @@ EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {ed
 ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Reference examples (pixels, at #25, #30 and #59):
 
 ```
-GBPUSD 15m: NEW RANGE after an UP impulse | 12 bars | pullback 22% | Core 873 - 1009 | taps 2/2
-GBPUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | pullback 22% | Core 873 - 1000 | close 842 | taps 3/2 | strong bar
-GBPUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | pullback 21% | Core 154 - 324 | taps 2/1
+GBPUSD 15m: NEW RANGE after an UP impulse | 12 bars | pullback 22% | Core 873 - 1009 | taps 2/1
+GBPUSD 15m: BREAKOUT DOWN, against the impulse | range of 16 bars | pullback 22% | Core 873 - 1000 | close 842 | taps 3/1 | strong bar
+GBPUSD 15m: NEW RANGE after a DOWN impulse | 12 bars | pullback 21% | Core 154 - 324 | taps 0/1
 ```
 
 ### 8.5 Pullback
@@ -633,6 +726,26 @@ The pullback says how much of its impulse a range has given back (D23). It is co
 
 **Why a number and not a filter:** the owner calls a range bad if it gives back more than about half of the impulse. The evidence for a limit at 50% is thin (12.7), so the message shows the value and the verdicts on live alerts decide later. **Why at least 3 closes:** the rule was fixed for the test of growing edges (12.7), and the figures there belong to it.
 
+### 8.6 The start of the trading day
+
+With "Breakout alerts: not in the first 6 hours" on, no breakout and no failed-breakout alert is sent in the first 6 hours of a trading day. The switch is off by default. Markers, drawings and all other alerts stay.
+
+- **Trading day:** 17:00 to 17:00 New York time. The day starts with the first chart bar at or after 17:00.
+- **Judged by the close:** an alert is held back if the bar that carries the event closes less than 6 hours after the start of the day. For a requested slot this is the chart bar before the arrival bar, because the slot bar closed with it.
+- **Charts:** it works on intraday charts of up to 1H. On other charts it has no effect.
+
+**What was measured:** the share of failed breakouts by hour of the trading day, on 24 charts (15m, rules of 1.0, ranges with at least 12 bars):
+
+| Hours after 17:00 New York | Breakouts | Failed |
+|---|---|---|
+| first hour | 407 | 69.5% |
+| hours 2 to 6 | 939 | 25.8% |
+| first 6 hours | 1,346 | 39.0% |
+| later | 3,965 | 32.2% |
+
+- **Reading:** the effect comes from the first hour, in which the forex market rolls over. Hours 2 to 6 are not worse than the rest of the day. The switch covers 6 hours because the owner wants fewer messages at night (D30).
+- **Caution:** 21 of the 24 charts are currency pairs, 3 are stock indices. Other markets can behave differently.
+
 ## 9. Inputs
 
 | Input | Type | Default | Purpose |
@@ -646,7 +759,7 @@ The pullback says how much of its impulse a range has given back (D23). It is co
 | Alert: range forming / breakout / price in former range | bool | on / on / off | alert classes; the early-warning alert is parked (7.5) |
 | Minimum range bars for alerts | int 4 to 300 | 12 | N_alert: shorter ranges send no alert (8.2, D22) |
 | Show status table | bool | on | the status table (10.3) |
-| Show taps | bool | on | tap counts in the range's label and the alerts, and a small dot on each tap bar |
+| Show taps | bool | on | tap counts in the range's label and the alerts, and a number at each tap (10.9); in the detailed view also a small dot on each bar on which a visit starts |
 | Taps for a mature range | int 1 to 10 | 3 | taps needed on each side (1.1) |
 | Alert: range mature | bool | off | alert when a range becomes mature |
 | Breakout alerts: mature ranges only | bool | off | filter for the breakout and failed-breakout alerts (8.2) |
@@ -661,12 +774,15 @@ The pullback says how much of its impulse a range has given back (D23). It is co
 | Colours | enum Breakout direction, Timeframe | Breakout direction | colour of ended ranges and breakout markers (10.7) |
 | Up, down, quiet end | three colours | #4CAF50, #EF5350, #9E9E9E | the colours of "Breakout direction" (10.7) |
 | Show POC | bool | on | the point of control line of each range (10.8) |
+| Enlarged zone | bool | on | a range's box shows its drawn zone (3.9, 10.1); off: its active edges. The tap counts don't change |
+| Alert: failed breakout | bool | off | also sends the FAILED alerts; needs "Alert: breakout" (8.2, D30) |
+| Breakout alerts: not in the first 6 hours | bool | off | holds back breakout and failed-breakout alerts at the start of the trading day (8.6, D30) |
 
-A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts") and 0.9.3 (the last seven rows above).
+A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts"), 0.9.3 (from "Label size" to "Show POC") and 1.0 (the last three rows above).
 
-K and M are the only rules a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy and persistent data and about as many in fat-tailed data (12.5).
+K and M are the only rules a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy data and slightly fewer in the other two (12.5).
 
-Fixed constants are engine parameters with defaults. The indicator never changes them; the harness varies them (12.2).
+The fixed constants stand at the top of the script. No input changes them.
 
 | Constant | Value | Constant | Value |
 |---|---|---|---|
@@ -676,13 +792,14 @@ Fixed constants are engine parameters with defaults. The indicator never changes
 | tau | 0.25 | Strong bar | 1.5 V_r and above rec |
 | Two-bar move | 2.0 V_r over both bars | Two-bar distance | close 1.5 V_r beyond the edge |
 | Impulse window / efficiency | 8 bars / 0.6 | Gap guard | gap > 0.5 V_r needs body >= 1.0 V_r |
-| Retracement cancel | 0.5 | Exit window | 8 bars |
-| Forming efficiency | 0.5 | Pending bars | 3 |
-| Midline crossings | 2 | Deferral | L < 8, pace K_8 V_r / 8, ER 0.6 |
-| Minimum Core height | 2 ticks | Requested history | 5,000 slot bars |
-| Candidate timeout | 4M | Overlap threshold / links | 0.3 / 2 |
-| Longest range | 300 joined or 600 slot bars | Candidate restart | 0.75 V |
-| Tap band | 0.25 of the tap envelope's height | Tap pairing | two levels within tau * V_r |
+| Retracement cancel | 0.55 | Pending bars | 5 |
+| Forming efficiency | 0.5 | Deferral | L < 8, pace K_8 V_r / 8, ER 0.6 |
+| Midline crossings | 2 | Requested history | 5,000 slot bars |
+| Minimum Core height | 2 ticks | Overlap threshold / links | 0.3 / 2 |
+| Candidate timeout | 4M | Candidate restart | 0.75 V |
+| Longest range | 300 joined or 600 slot bars | Tap pairing | two levels within tau * V_r |
+| Tap band | 0.25 of the zone's height | Drawn zone | moves of at most 3 closes |
+| Reopening | within 24 bars of the breakout bar | Reopening distance | at most 2.0 V_r beyond the edge |
 
 ## 10. Visualisation
 
@@ -699,9 +816,12 @@ A range's text is not in its box but in a label (10.6). Only the candidate and, 
 | candidate | none | dotted 1 px | candidate's last bar | detailed view: `{TF} candidate, {n} bars` |
 | FORMING | 80 | solid 2 px | last joined bar | none |
 | PENDING | 80 | dashed 2 px | frozen | none |
+| drawn zone larger than the active edges | none | dotted 1 px outline of the active edges; current range only, in the compact view with transparency 40 | as main box | none |
 | ended | by relevance and view, see below | by relevance and view | by "Past ranges" | none |
 | second boundary | none | dotted 1 px | as main box | none |
 | overlap band | 55, compact view 78 | dotted 2 px, compact view none | as forming range; N's last joined bar once N has ended | detailed view: band text (6.3) |
+
+**Enlarged zone.** With "Enlarged zone" on (default), the box of a range covers its drawn zone (3.9). Its edge lines and its label stand at the same edges. The label's tooltip names both pairs of edges (10.6). With the input off, the box covers the active edges. The chart side keeps the zone levels of the last 64 ranges per slot; an older range is drawn with its active edges.
 
 **Past ranges.** The input "Past ranges" sets how an ended range runs on to the right:
 
@@ -742,10 +862,10 @@ Each slot has one `plotshape` per marker type. Each is coloured with `input.colo
 | LEFT, DISSOLVED, STALE | circle above | hidden |
 | REENTRY | flag below | shown while "Alert: price in former range" is on |
 | early warning (parked, 7.5) | square above | |
-| TAP_TOP | small dot above | shown |
-| TAP_BOTTOM | small dot below | shown |
+| TAP_TOP | small dot above | hidden |
+| TAP_BOTTOM | small dot below | hidden |
 
-The compact view hides the markers whose event the drawing already shows: a new box for FORMING, a box that ends for a quiet end.
+The compact view hides the markers whose event the drawing already shows: a new box for FORMING, a box that ends for a quiet end, the tap numbers (10.9) for the taps. The dots mark the start of a visit of the tap envelope (3.7), not a counted tap.
 
 ### 10.3 Status table
 
@@ -765,8 +885,8 @@ The status table sits in the corner chosen with "Table position" (default top ri
 
 | Object | Use | Limit |
 |---|---|---|
-| Boxes | 3 × ((30 + 1) × 4 + 1) = 375 | 500 |
-| Labels | 3 × (30 + 1) = 93: one per range (10.6) | 100 (`max_labels_count`) |
+| Boxes | 3 × ((30 + 1) × 4 + 2) = 378 | 500 |
+| Labels | 3 × (30 + 1 + 100) = 393: one per range (10.6) and up to 100 tap numbers per slot (10.9) | 500 (`max_labels_count`) |
 | Lines | 3 × (30 × 3 + 1) = 273: two edge lines and one POC line per ended range, one POC line for the current range | 300 (`max_lines_count`) |
 | Linefills | 3 × 30 = 90: one per ended range | no setting; all 90 are kept (measured) |
 | Plots | 24 markers (27 with the parked early warning) + 10 Data Window values = 34 calls, only with input colours (a series colour costs two counts). TradingView reports 58 (T6) | 64 |
@@ -784,13 +904,15 @@ Every range has one label: the current range and each kept ended range. Labels a
 | PENDING | `{TF} breakout {up/down}, unconfirmed` | `breakout {up/down}?` |
 | ended | `{TF}, {n} bars` | `{n} bars · taps {top}/{bottom}` |
 
+**Room for tap numbers.** If a tap number (10.9) of the same range stands at the label's corner, the label moves out to the wick of the furthest such number and its text moves one line further. "At the corner" means within 32 chart bars of the label's start in the compact view, 52 in the detailed view, and within 0.75 V_r of the label's price. Both are estimates, because Pine does not know the zoom.
+
 The tap parts are shown while "Show taps" is on. A compact label starts with `{TF} · ` when more than one slot is on or a slot is requested.
 
 The tooltip has one fact per line:
 
 1. `{TF} range, {state}`: forming; breakout up or down, unconfirmed; ended by a breakout up or down; ended quietly, with "price left", "dissolved" or "too old".
 2. `{n} bars after an up impulse` or `after a down impulse`.
-3. `{Boundaries} {bottom} - {top}`.
+3. `{Boundaries} {bottom} - {top}`, and if the box is larger, a line `Drawn zone {bottom} - {top}`.
 4. `Taps {top}/{bottom} (top/bottom)`.
 5. `POC {price} (volume rows of {height})`, if the range has a POC (10.8).
 6. For an ended range, by relevance: "Price has not come back" (UNTESTED), "Price has come back" (TESTED), "Price has traded in it again" (ACCEPTED) or "Price has traded through it" (CONSUMED).
@@ -802,7 +924,7 @@ The tooltip has one fact per line:
 
 **Strength in the compact view.** What matters now is drawn strongest (10.1):
 
-- **Price is in it again:** an ended range that is not CONSUMED and that either contains the close of the slot's last bar within its active edges or is linked by the FORMING current range. It has full-strength 2 px lines and the strongest fill.
+- **Price is in it again:** an ended range that is not CONSUMED and that either contains the close of the slot's last bar within its box or is linked by the FORMING current range. It has full-strength 2 px lines and the strongest fill.
 - **UNTESTED:** strong lines and a light fill. Price has not come back to it yet.
 - **TESTED or ACCEPTED:** faint lines and a very light fill.
 - **CONSUMED:** faint, over its own bars only.
@@ -815,7 +937,7 @@ The tooltip has one fact per line:
 | PENDING, BROKEN | up colour for a breakout up, down colour for a breakout down |
 | LEFT, DISSOLVED, STALE | quiet colour |
 
-The colour applies to the range's box, edge lines, fills, compact label, POC line, second boundary and the bands of its links. The breakout triangles have the up and the down colour. The FAILED cross, the tap dots and the other markers keep the slot colour. With "Colours" set to "Timeframe", everything has the slot colour, as before 0.9.3.
+The colour applies to the range's box, edge lines, fills, compact label, POC line, second boundary and the bands of its links. The breakout triangles have the up and the down colour. The tap numbers have the colour of their range. The FAILED cross, the tap dots and the other markers keep the slot colour. With "Colours" set to "Timeframe", everything has the slot colour, as before 0.9.3.
 
 **Status line.** Only Boundaries, K and M appear behind the indicator's name on the chart. The other inputs and the marker plots are hidden there (`display`).
 
@@ -854,6 +976,17 @@ Rationale:
 - **Rows in V_r:** a row of V_r / 8 needs no setting and works on any instrument. The 11 ranges measured had 23 to 43 rows over the span of their bars.
 - **Approximate on short ranges:** with few bars the profile is flat. On 11 ranges of 9 to 51 bars, the strongest row held 5 to 8% of the volume. Halving or doubling the row height moved the POC by at most a tenth of the Core's height on 7 of them and by up to a quarter on the others.
 
+### 10.9 Tap numbers
+
+With "Show taps" on, every counted tap (3.7) has its number on the chart, per side from 1 up.
+
+- **Place:** at the bar with the most extreme close of the visit, where the market turned. Top numbers stand above that bar's high, bottom numbers below its low. The text is tiny, in the range's colour; for an ended range that price has come back to and is not in now, the compact view uses transparency 40.
+- **Tooltip:** `{TF} {top|bottom} tap {k} of {n}`, and in a second line `Turned at close {price}, {yyyy-MM-dd HH:mm} UTC`.
+- **Which taps:** the first n points of a side are its n counted taps. A running visit that has not turned yet has no number. When the drawn zone changes, the taps are counted again (3.7), so numbers can move or disappear while the range is FORMING or PENDING. They are fixed once it has ended.
+- **Pool:** 100 labels per slot. The current range comes first, then the ended ranges from the newest to the oldest. Taps before the first chart bar are left out.
+
+**Why numbers (D27):** the owner asked to see where the taps were. The label alone says "taps 3/1", and nobody can check that without the bars.
+
 ## 11. Code architecture
 
 ### 11.1 Repository layout
@@ -861,7 +994,8 @@ Rationale:
 ```
 src/fair_value_range.pine         the indicator
 tests/probes/P1 .. P8             platform probes (12.3)
-tests/harness/fvr_harness.pine    engine copy, embedded cases and suites (12.2)
+tests/harness/fvr_harness.pine    engine copy and the cases of 12.5 and 12.6 (12.2)
+tests/harness/fvr_suites.pine     engine copy and the sideways suites of 12.5 (12.2)
 tests/cases/gbpusd-*.md           reference cases: description, digitised bars, expected outputs
 tests/cases/calibration.md        labelled cases of 12.7: bar times, labels, results; no market data
 tests/cases/live-2026-12-16.md    the owner's verdicts on the first day of live alerts (12.7, D22); no market data
@@ -873,7 +1007,7 @@ docs/tradingview-description.txt  text for publishing the script on TradingView
 
 The file is laid out in this order:
 
-1. header with `indicator("Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500)`
+1. header with `indicator("Impulse Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 300)`
 2. constants and codes
 3. inputs
 4. UDTs (chart side only)
@@ -885,11 +1019,11 @@ The file is laid out in this order:
 10. alerts
 11. plots, debug output and status table
 
-The engine sits between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`, so the harness can copy it verbatim.
+The engine sits between `// ==== ENGINE BEGIN ====` and `// ==== ENGINE END ====`, so both harness scripts can copy it verbatim.
 
 ### 11.3 Codes
 
-- Phase: WARMUP 0, IDLE 1, IMPULSE 2, CANDIDATE 3, FORMING 4, EXIT 5.
+- Phase: WARMUP 0, IDLE 1, IMPULSE 2, CANDIDATE 3, FORMING 4.
 - Status: none 0, FORMING 1, PENDING 2, BROKEN 3, LEFT 4, DISSOLVED 5, STALE 6.
 - Relevance: UNTESTED 0, TESTED 1, ACCEPTED 2, CONSUMED 3.
 - boKind: 0 none, 1 strong bar, 2 impulse, 3 two bars.
@@ -910,7 +1044,8 @@ Event flags are summed and tested with `hasFlag(x, f) => math.floor(x / f) % 2 =
 | 256 | FAILED | 524288 | LINK |
 | 512 | CONFIRMED | 1048576 | EXPIRED |
 | 1024 | EXCURSION | 2097152 | TAP_TOP |
-| | | 4194304 | TAP_BOTTOM |
+| 8388608 | REOPEN | 4194304 | TAP_BOTTOM |
+| 16777216 | MOVED | | |
 
 ### 11.4 Helpers
 
@@ -947,7 +1082,10 @@ Other helpers:
 
 - `midlineCrossings(closes)` (3.2)
 - `deferLeft` (4.4, path from cw)
-- `tapSide`, `tapStep` (3.7; the tap state is one float array: edge, count, armed, level and pending level per side)
+- `tapSide`, `tapStep`, `tapWiden`, `tapFailed`, `tapReset` (3.7; the tap state is one float array: edge, number of visits, armed, level and pending level per side)
+- `zoneClose` (3.9, one close), `zoneTaps`, `tapTurns` (3.7, the tap points and the counted taps)
+- `returnAdd` (3.8, the two furthest returned moves per side)
+- `tapPrune` (drops the tap points of ranges that have left the ledger)
 - `pushWindow` (a bounded array)
 - `packState` (7.3)
 - `relevanceStep`, `overlapStep`, `prune` (5.3, 6.2, 5.4)
@@ -957,7 +1095,7 @@ Other helpers:
 
 ```
 fvrEngine(o, h, l, c, tOpen, tClose, m, k, bounds, startTime, tick, vFixed, nKeep, horizon,
-          exportAfter, exportAll, debug, reset, tau = 0.25, ... every constant of section 9 with its default) =>
+          exportAfter, exportAll, reset) =>
     // every bar, unconditionally
     var cnt = 0
     if reset: reinitialise all state                                   // harness only
@@ -972,34 +1110,39 @@ fvrEngine(o, h, l, c, tOpen, tClose, m, k, bounds, startTime, tick, vFixed, nKee
     // state: var scalars and var arrays only (no UDT): phase, d, x, org, exN; candidate kStart, kEnd, kN,
     // kC0, kPath, kLo, kHi, kRec, sorted kBLo, kBHi, kTr, bar-order kSqL, kSqH, kC; range key, status,
     // rDir, boDir, boKind, sIdx, n, nForm, pend, rec, edges, vR, lastJoin, sorted rBLo, rBHi, rTr, bar-order
-    // rSqL, rSqH, rCoreB, rCoreT, exWin; tap state tp and the extreme close of a pending breakout; links;
-    // ledger (28 floats per record); cancelled (debug)
+    // rSqL, rSqH, rHistB, rHistT, exWin; learned edges rGB, rGT; running and returned moves; tap state tp and the
+    // extreme close of a pending breakout; drawn zone, its tap state, the range's closes and tap points; links;
+    // the same fields once more for a range that can reopen; ledger (28 floats per record) and its tap points
 
     if phase == WARMUP and counted and not na(v): phase := IDLE
     if phase != WARMUP and counted
-        relevanceStep; pending check (4.3); phase rules (3.2, 4.1, 4.2, 4.4) using impulseScan(cw, ...)
+        relevanceStep; reopening (4.5); running move outside (3.8); pending check (4.3)
+        phase rules (3.2, 4.1, 4.2, 4.4) using impulseScan(cw, ...)
         FORMING join: insert the body into rBLo, rBHi; coverageCore; on DISSOLVED discard the arrays
-        with the range, otherwise tapStep, widen the tap envelope to the new Core, insert TR and commit
-        edges, n, shift, lastJoin, rCoreB, rCoreT. Excursion and no-join bars: tapStep only
+        with the range, otherwise apply the learned edges, tapStep, widen the tap envelope to the new Core,
+        insert TR and commit edges, n, shift, lastJoin. Excursion and no-join bars: tapStep only
         FORMING event: move the candidate arrays into the range arrays; rec := kRec; nForm := kN;
         tap envelope := Core; replay the candidate's closes with tapStep
+        returned move that ended on this bar and status FORMING: move the edge (3.8)
         if status == FORMING: overlapStep
+        if status is FORMING or PENDING: drawn zone (3.9), then the taps at it (3.7)
+        a range that ended: append it to the ledger; if BROKEN, keep its data for a reopening (4.5)
         prune; if status is FORMING or PENDING: rec := max(rec, dc)
     if counted: cnt += 1
     if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory) or exportAll
         state := packState()                                             // native: state after t; harness: every bar
-    [28 per-bar fields of 7.3, with state as field 28]
+    [30 per-bar fields of 7.3, with state as field 30, and the debug vector]
 ```
 
-`clearCandidate(store)` resets the candidate. In debug mode, a candidate discarded by RESTART or CANCEL is first stored in the cancelled list. "Move" means reassigning `var` array references and giving the candidate fresh arrays. `endRange` appends the current range to the ledger with final index = idx and last acceptance = the breakout bar for BROKEN, otherwise idx. `exportAll` is for the harness only: it packs the state after every bar, so the ledger can be checked on any bar. Prices, constants and reset are parameters, so one engine serves the chart, the requests and the harness.
+"Move" means reassigning `var` array references and giving the candidate, or the next range, fresh arrays. A range enters the ledger with final index = idx and last acceptance = the breakout bar for BROKEN, otherwise idx. `exportAll` is for the harness only: it packs the state after every bar, so the ledger can be checked on any bar. Prices, vFixed and reset are parameters, so one engine serves the chart, the requests and the harness.
 
 ### 11.6 Snapshot and request sites
 
 ```
-fvrSnapshot(m, k, bounds, startTime, nKeep, horizon, debug) =>
-    [a1, ..., a27, st] = fvrEngine(open, high, low, close, time, time_close, m, k, bounds, startTime,
-                                   syminfo.mintick, na, nKeep, horizon, false, debug, false)
-    [a1[1], ..., a27[1], st]
+fvrSnapshot(m, k, bounds, startTime, nKeep, horizon) =>
+    [a1, ..., a29, st, dbg] = fvrEngine(open, high, low, close, time, time_close, m, k, bounds, startTime,
+                                   syminfo.mintick, na, nKeep, horizon, false, false, false)
+    [a1[1], ..., a29[1], st]
 
 [s2_tOpen, ..., s2_state] = if slot2.requested
     request.security(syminfo.tickerid, slot2.tf, fvrSnapshot(...), lookahead = barmerge.lookahead_on, calc_bars_count = 5000)
@@ -1013,16 +1156,25 @@ The native call passes `exportAfter = true`.
 
 UDTs exist only on the chart side:
 
-- `Snap`: the 27 per-bar fields.
-- `Slot`: on, tf, label, colour, native, requested, notice, lastEvent = 0, rendered = 0, the pools of boxes, labels, lines and linefills, warnTime, warnSide, marker flags, last event for the table, for the pullback X, O, the outer level and the count of closes beyond it (8.5), and for the POC the volume rows of the current range and the POCs of the last ranges (10.8).
+- `Snap`: the per-bar fields that the chart side uses, and the state array.
+- `Slot`:
+  - on, tf, label, colour, native or requested, notice, lastEvent = 0, rendered = 0, last event for the table
+  - the pools of boxes, labels, lines and linefills, with the tap numbers
+  - the values of the slot bar before, for the messages, and the key of the last range announced as mature (8.2)
+  - for the pullback X, O, the outer level and the count of closes beyond it (8.5)
+  - the zone levels of the last 64 ranges (3.9)
+  - the volume rows of the current range and the POCs of the last ranges (10.8)
 
 | Function | Responsibility |
 |---|---|
 | resolveSlot | 7.1 |
 | render | state array to boxes, labels, lines, styles and bands (10.1, 10.6 to 10.8, 6.3), setters only, called on a new version |
+| tapMarks, tagRoom | the tap numbers (10.9) and the room a label leaves them (10.6) |
+| zoneStep, zoneNow, zoneOf | the zone levels of the current and of an ended range (3.9) |
 | rangeColor, tag, tip, edgeLine | the range's colour (10.7), its label and tooltip (10.6), one edge or POC line (10.1, 10.8) |
 | pocStep, pocAdd, pocBest, pocOf | 10.8; the step changes the slot and runs before render in the confirmed execution of a new slot bar |
-| msgForming, msgMature, msgBreakout, msgFailed, msgEarly | 8.4 |
+| messages | 8.2, 8.4, 8.6 |
+| checkBar, checkState | the invariants of 3.6, in debug mode |
 | pullStep, pullback | 8.5; the step only reads the slot, so messages and commit share it |
 
 ### 11.8 Per-bar data flow
@@ -1058,18 +1210,19 @@ UDTs exist only on the chart side:
 ### 12.1 Principles
 
 - History, Bar Replay and live must give the same confirmed output (CLAUDE.md). Tests compare event logs and edges, not screenshots.
-- Expected values come from this document. The walk-through (12.6), the synthetic cases and the suites (12.5) are the golden master. They were computed during the concept phase with a throwaway offline model of sections 2 to 6. From M1 on, the Pine harness (12.2) is the only oracle.
+- Expected values come from this document. The walk-through (12.6), the synthetic cases and the suites (12.5) are the golden master. They were computed during the concept phase with a throwaway offline model of sections 2 to 6. From M1 on, the Pine harness (12.2) is the oracle. For 1.0 the expected values were computed again with a throwaway model of the new rules, and the Pine engine reproduced all of them.
 - No market data is committed.
 
 ### 12.2 Tools
 
 - **TradingView:** the Pine Editor and Bar Replay, by hand or through the MCP bridge listed in the README. Tests compile, load, set inputs, step through replay, and read the Data Window, Pine Logs and screenshots.
-- **Harness** (`tests/harness/fvr_harness.pine`):
-  - It holds a verbatim engine copy, the case data and a case selector.
-  - It uses the chart only as a clock: case bar j is fed on chart bar start + j.
-  - It holds V at 67 through vFixed, uses a tick of 0.1 px, logs every event, and can set every constant, so it is the oracle for every row of 12.6.13.
-  - For the suites, it feeds seeds 320 chart bars apart, with reset at each seed. This needs at least 10,000 chart bars, or fewer seeds per run.
-  - Its engine section is compared with the indicator's at every milestone sign-off.
+- **Harness:** two scripts, because one script with all tests exceeds Pine's size limit. Both hold a verbatim copy of the engine section, use the chart only as a clock (case bar j is fed on chart bar start + j), hold V at 67 px and use a tick of 0.1 px. The result stands in a table at the top right: PASS or FAIL and one row per case.
+  - **Cases** (`tests/harness/fvr_harness.pine`): the reference case in Core, Full and Taps mode and the synthetic cases of 12.5, 39 runs, one after another on one engine with a reset at each start. It needs the first chart bar (input, default 50) plus 2,562 bars.
+    - Each run checks four things: the key events with their bars, the state after the last bar (current range and ledger), a checksum over all outputs of every bar, and a second checksum from an engine with the free, expanding V.
+    - One more row checks the scan of M1 on every bar (12.6).
+  - **Suites** (`tests/harness/fvr_suites.pine`): N1 to N3 of 12.5 in Core and Taps mode, 30 seeds 320 bars apart, with a reset at each seed. It compares the rates and a checksum, and needs the first chart bar plus 9,600 bars.
+  - **After an engine change:** copy the engine section into both files. If a rule has changed, work out the new expected values first and write them down here.
+  - **Counter-test:** a copy with a wrong constant must fail. With 4 instead of 5 pending bars, 18 of 40 rows fail.
 
 ### 12.3 Platform probes
 
@@ -1093,9 +1246,9 @@ UDTs exist only on the chart side:
 | T3 Live equals reload | log a live session, reload, compare | identical except differences caused by documented feed revisions |
 | T4 Start independence | two starts 2,000 bars apart | identical from the first bar at least 100 counted bars after the later start on which both runs are IDLE |
 | T5 Scale invariance | GBPUSD*1000 | same events; edges × 1000 |
-| T6 Load and budget | 3 slots, 30 kept, debug on, longest history | no error; at most 500 boxes, 100 labels, 300 lines and 64 plots reported; time within P7 |
+| T6 Load and budget | 3 slots, 30 kept, debug on, longest history | no error; at most 500 boxes, 500 labels, 300 lines and 64 plots reported; time within P7 |
 | T7 Live alerts | 1m chart with 1m, 5m and 15m slots, one session | each alert once, with the text and suffix of 8.4 |
-| T8 Harness equals document | all of 12.5 and 12.6, including every 12.6.13 row | logs equal; suite rates equal, and any difference is traced to one event |
+| T8 Harness equals document | both harness scripts (12.2) | every row passes. The rows of 12.6.13 come from the throwaway model that the harness has confirmed |
 | T9 Illiquid symbol | thin stock or future on 1m | V >= 4 ticks; no Core under 2 ticks forms; event rate recorded |
 
 ### 12.5 Synthetic cases and suites
@@ -1104,34 +1257,41 @@ Defaults (Core), V = 67 px. Each case starts from a prefix of the 12.6 table. `g
 
 | Case | Bars | Expected key events |
 |---|---|---|
-| S1 Pullback | #1-#13, 20 bars c_j = 1042 - 0.45 V j | CANCEL #26 (below the 50% level 653); no FORMING |
+| S1 Pullback | #1-#13, 20 bars c_j = 1042 - 0.45 V j | CANCEL #28 (below the 55% level 614.1); no FORMING |
 | S2 Choppy grind out | #1-#29, 60 bars c_j = 1000 - 0.3 V j + 0.4 V (-1)^j | LEFT #45, n = 26, Core 873 to 991; no breakout |
 | S3 Smooth grind out | #1-#29, 60 bars c_j = 1000 - 0.3 V j | LEFT #45, n = 26, Core 873 to 993; no IMPULSE after LEFT (closes-window check) |
-| S4 Slow wide grind | #1-#29, 80 bars c_j = 1000 - 0.15 V j + 0.5 V (-1)^j | EXCURSION #54, #56, #58 to #61; LEFT #61, n = 42, Core 819 to 993.3, Full 678.4 to 1107 |
+| S4 Slow wide grind | #1-#29, 80 bars c_j = 1000 - 0.15 V j + 0.5 V (-1)^j | MOVED on every second bar from #41 to #109; still FORMING at #109 with n = 96, Core 192.7 to 993.3, Full 155.8 to 1107. Each swing below the edge comes back and pulls the edge along. Up to 0.9.3 the range ended LEFT at #61. A known weakness (14.1) |
 | S5 Steady exit | #1-#29, 30 bars c_j = 1000 - 0.5 V j | LEFT #41, n = 22; no breakout (8 bars × 0.5 V < 5.66 V) |
-| S6 Failed, then real | #1-#30, gen(905, 925, 900, 935, 915, 930, 910, 925), 3 bars c_j = 925 - 2.2 V j | BREAKOUT_DOWN #30; FAILED #31 (Core 873 to 993, n = 17); #39 EXCURSION (below rec 158); BREAKOUT_DOWN by impulse #40 from Core 873 to 991, n = 24 |
+| S6 Failed, then real | #1-#30, gen(905, 925, 900, 935, 915, 930, 910, 925), 3 bars c_j = 925 - 2.2 V j | BREAKOUT_DOWN #30; FAILED and MOVED #31: the second returned move below (after #22) moves the bottom to 842; BREAKOUT_DOWN by impulse #40 from Core 842 to 979, n = 25, taps 3/2 |
 | S7 V-shape | #1-#15, 4 bars c_j = 1009 - 1.6 V j, 12 bars zz(580.2, j, 0.3) | CANCEL, IMPULSE #18; FORMING #26, s = #21, Core 560.1 to 600.3 |
-| S8 Stacked range | #1-#29, gen(1134, 1174.2), 10 bars zz(1174.2, j, 0.3) | BREAKOUT_UP by impulse #30 (134 px is below rec 136 px), continuation; CONFIRMED #33; FORMING #37, s = #32, Core 1154.1 to 1194.3 |
+| S8 Stacked range | #1-#29, gen(1134, 1174.2), 10 bars zz(1174.2, j, 0.3) | BREAKOUT_UP by impulse #30 (134 px is below rec 136 px), continuation; CONFIRMED #35; FORMING #37, s = #32, Core 1154.1 to 1194.3 |
 | S9 Drift | #1-#65, 40 bars c_j = 361 + 0.1 V j + 0.3 V (-1)^j | r2 migrates up; DISSOLVED #104 by the density floor, n = 56, Core 177 to 608.9, Full 134 to 652.5 |
 | S10 Immediate return | #1-#28, gen(1015, 950), 8 bars zz(930, j, 0.3) | BREAKOUT_UP #29 (2.06 V_r, rec 136) from Core 873 to 993; FAILED #30; nothing else |
 | S11 Endless range | #1-#19, 300 bars zz(930, j, 0.3) | STALE #314, n = 300; REENTRY #315; ACCEPTED #316 |
 | S12 Drifting candidate | #1-#13, 30 bars c_j = 1042 - 0.1 V j | CANCEL (timeout) #37, n = 24 |
 | S13 Old range | #1-#37, 4 bars c_j = 394 + 2.2 V j, 10 bars zz(930, j, 0.3) | CANCEL, IMPULSE #40; REENTRY r1 #41; ACCEPTED #42; FORMING #47, s = #42, Core 909.9 to 950.1; LINK to r1, ov 100%, band 909.9 to 950.1 |
-| S14 Impulsive exit | #1-#19, 26 bars zz(930, j, 0.3), 12 bars c_j = 950.1 + 0.72 V j | EXCURSION #47 to #52; DEFER #52; BREAKOUT_UP by impulse #53 (n = 33, Core 909.9 to 950.1); CONFIRMED #56. Without deferral: LEFT #52 and a silent IMPULSE #53 |
-| S15 Strong bar, no impulse | #1-#19, 30 bars zz(930, j, 0.3), 1 bar c = 1097.5, 12 bars zz(1097.5, j, 0.3) | BREAKOUT_UP (strong bar) #50, n = 36; CONFIRMED #53; CANCEL #58 (exit window); no new range |
-| S16 Persistent swing | #1-#13, 150 bars c_j = 950 - 2 V sin(2 pi j / 16) | FORMING #20, s = #14; still FORMING at #163, n = 150 (every bar from #14 joins), Core 816 to 1073.8. At #163 the threshold is 20 (peak 40); the bottom bodies cover 20 bars, the top bodies only 18, so the Core ends one step short of 1084. With the plain 25% rule: Core 826.2 to 950 and EXCURSION #23 to #27. Up to M7 the case used + 2 V sin, now S27 |
-| S17 Gap bar | #1-#29, bar (1150, 1170, 1140, 1160), gen(990, 960, 930) | EXCURSION #30 only (gap 150 px, body 10 px); the range continues |
+| S14 Impulsive exit | #1-#19, 26 bars zz(930, j, 0.3), 14 bars c_j = 950.1 + 0.72 V j | EXCURSION #47 to #52; DEFER #52; BREAKOUT_UP by impulse #53 (n = 33, Core 909.9 to 950.1); CONFIRMED #58. Without deferral: LEFT #52 and a silent IMPULSE #53 |
+| S15 Strong bar, next range | #1-#19, 30 bars zz(930, j, 0.3), 1 bar c = 1097.5, 12 bars zz(1097.5, j, 0.3) | BREAKOUT_UP (strong bar) #50, n = 36; CONFIRMED #55; FORMING #56, s = #51, Core 1077.4 to 1117.6. Up to 0.9.3 no range followed, because the bar is no impulse |
+| S16 Persistent swing | #1-#13, 150 bars c_j = 950 - 2 V sin(2 pi j / 16) | FORMING #20, s = #14; still FORMING at #163, n = 150 (every bar from #14 joins), Core 816 to 1073.8. At #163 the threshold is 20 (peak 40); the bottom bodies cover 20 bars, the top bodies only 18, so the Core ends one step short of 1084. With the plain 25% rule: Core 826.2 to 950. Up to M7 the case used + 2 V sin, now S27 |
+| S17 Gap bar | #1-#29, bar (1150, 1170, 1140, 1160), gen(990, 960, 930) | EXCURSION #30 only (gap 150 px, body 10 px); the range continues, drawn zone 819 to 1160 |
 | S18 Full inside box | Full mode, #1-#29, gen(1095, 1092, 1098, 1094, 1096, 1093) | six NOJOIN bars; no LEFT; n stays 16 |
-| S19 Six-bar bounce | #1-#42, bar (398, 445, 392, 430), then #43-#65 (renumbered +1) | no range from the bounce (1 crossing); alerts #19, #30, #54. Without rotation: false FORMING #43 and BREAKOUT_DOWN #48 |
-| S20 Quiet continuation | #1-#29, 14 bars c_j = 1000 + 0.5 V j, 12 bars zz(1448.9, j, 0.3) | LEFT #37 upward, on the side of rDir (n = 18, Core 873 to 1000); the slot is in IMPULSE up with X = 1268 and O = 873, with no IMPULSE event; FORMING #49, s = #44, Core 1428.8 to 1469, taps 3/3 |
+| S19 Six-bar bounce | #1-#42, bar (398, 445, 392, 430), then #43-#65 (renumbered +1) | no range from the bounce (1 crossing); FORMING #19 and #54, BREAKOUT_DOWN #30. Without rotation: a false range from the bounce |
+| S20 Quiet continuation | #1-#29, 14 bars c_j = 1000 + 0.5 V j, 12 bars zz(1448.9, j, 0.3) | LEFT #37 upward, on the side of rDir (n = 18, Core 873 to 1000); the slot is in IMPULSE up with X = 1268 and O = 873, with no IMPULSE event; FORMING #49, s = #44, Core 1428.8 to 1469 |
 | S21 Quiet reversal exit | #1-#29, 14 bars c_j = 1000 - 0.5 V j, 12 bars zz(551.1, j, 0.3) | LEFT #41 downward, against rDir (n = 22); the slot is IDLE; no candidate and no range in the pause |
-| S22 Tap edge | Core and Taps mode, #1-#28, gen(1030, 1045, 900, 880, 1040, 900, 880, 1045, 900, 880, 1085, 1090, 1095, 1100) | Both modes: BREAKOUT_UP #29, FAILED #31 (top tap with level 1045, pending), BREAKOUT_UP #33, FAILED #34 (top tap with level 1040: the tap edge moves from 1009 to 1045). Core mode: BREAKOUT_UP #36, FAILED #37, BREAKOUT_UP #39. Taps mode: #36 joins as a top tap; BREAKOUT_UP #39 from Taps 873 to 1045, n = 22, taps 5/3 |
-| S23 Consumed | #1-#65, gen(480, 600, 720, 840, 900, 950, 990, 1060) | BREAKOUT_UP #66 (r2, strong bar), confirmed #69; r1: REENTRY #70, ACCEPTED #71 (acceptance events #71 and #72), CONSUMED #73 with cut = close time of #73; r2 stays UNTESTED |
-| S24 Retention order | N_keep = 2, #1-#65, gen(480, 520, 560, 420, 300, 200, 100), 12 bars zz(80, j, 0.3), gen(230, 240, 250, 260) | BREAKOUT_UP #66 (r2), confirmed #69; r2: REENTRY #70, ACCEPTED #71, CONSUMED #72; FORMING #79 (r3, s = #74); BREAKOUT_UP #85, confirmed #88. On #88 the ledger would hold r1 (UNTESTED), r2 (CONSUMED) and r3: r2 is removed although r1 is older, so the ledger is r1, r3 |
+| S22 Tap edge | Core and Taps mode, #1-#28, gen(1030, 1045, 900, 880, 1040, 900, 880, 1045, 900, 880, 1085, 1090, 1095, 1100) | Both modes: BREAKOUT_UP #29, FAILED #31, BREAKOUT_UP #33, FAILED and MOVED #34 (Core top 1040, tap edge 1045), BREAKOUT_UP #39, n = 22, taps 5/2. Up to 0.9.3 Core mode signalled one more breakout, #36, which failed at #37 |
+| S23 Consumed | #1-#65, gen(480, 600, 720, 840, 900, 950, 990, 1060) | BREAKOUT_UP #66 (r2, strong bar); r1: REENTRY #70, ACCEPTED #71 (acceptance events #71 and #72), CONSUMED #73 with cut = close time of #73; r2 CONFIRMED #71 and UNTESTED |
+| S24 Retention order | N_keep = 2, #1-#65, gen(480, 520, 560, 580, 560, 540, 420, 300, 200, 100), 12 bars zz(80, j, 0.3), gen(230, 240, 250, 260, 255, 250) | BREAKOUT_UP #66 (r2), CONFIRMED #71; r2: REENTRY #73, ACCEPTED #74, CONSUMED #75; FORMING #82 (r3, s = #77); BREAKOUT_UP #88, CONFIRMED #93. On #93 the ledger would hold r1 (UNTESTED), r2 (CONSUMED) and r3: r2 is removed although r1 is older, so the ledger is r1, r3. r2 cannot reopen: #69 closes 3.27 V_r above its edge |
 | S25 Expiry | horizon = 50, #1-#65, 16 bars zz(300, j, 0.3) | EXPIRED #81: r1's last acceptance event is its breakout bar #30, so its age reaches 51; the ledger is empty and r2 is still FORMING |
 | S26 Link accepts | #1-#37, 3 bars c_j = 394 + 2.2 V j, 12 bars zz(875, j, 0.3) | CANCEL, IMPULSE #40; REENTRY r1 #42 (re-entry time = open of #42); FORMING #48, s = #43, Core 854.9 to 895.1; LINK to r1 with ov 55% (I = 873 to 895.1), and ACCEPTED on the same bar: r1 was only TESTED, because closes alternate inside and outside it. r1's last acceptance event becomes #48 |
 | S27 Early swing | #1-#13, 30 bars c_j = 950 + 2 V sin(2 pi j / 16) | FORMING #20, s = #14, on the first half swing (Core 1001.3 to 1084); EXCURSION #21 to #26; LEFT #26 downward, against rDir (n = 7); REENTRY #30; ACCEPTED #31; no second range. This is a known cost of the 0.75 V restart: with 0.25 V the candidate restarted until #17, and one range from #18 held the whole swing |
-| S28 Two-bar breakout | #1-#29, gen(950, 985), one explicit bar (1045, 1080, 1040, 1072), gen(1142, 985, 930, 960, 925, 955, 920, 890, 820, 750, 745, 740, 735) | EXCURSION #33: #32 and #33 rise by 157 px (2.3 V_r) to 142 px above the Core, but #32 opened with a gap of 60 px and has a body of only 27 px. BREAKOUT_DOWN by two bars #42: 890 to 750 is 2.09 V_r, and the close is 1.84 V_r below 873 (n = 27, Core 873 to 993, rec 157); CONFIRMED #45. Without the gap guard on the first bar: BREAKOUT_UP #33, FAILED #34 |
+| S28 Two-bar breakout | #1-#29, gen(950, 985), one explicit bar (1045, 1080, 1040, 1072), gen(1142, 985, 930, 960, 925, 955, 920, 890, 820, 750, 745, 740, 735, 738, 736) | EXCURSION #33: #32 and #33 rise by 157 px (2.3 V_r) to 142 px above the Core, but #32 opened with a gap of 60 px and has a body of only 27 px. BREAKOUT_DOWN by two bars #42: 890 to 750 is 2.09 V_r, and the close is 1.84 V_r below 873 (n = 27, Core 873 to 993, rec 157); CONFIRMED #47. Without the gap guard on the first bar: BREAKOUT_UP #33, FAILED #34 |
+| S29 Reopened range | #1-#29, gen(1134, 1120, 1130, 1115, 1125, 1110, 1080, 985, 960, 940, 1100, 950, 930, 960) | BREAKOUT_UP by impulse #30, CONFIRMED #35; REENTRY #37; ACCEPTED and REOPEN #38, 8 bars after the breakout and at most 1.94 V_r away. The range continues with Core 873 to 1134; at #43 n = 22, Full 771 to 1150.8, taps 2/2, and the ledger is empty |
+| S30 Return from too far | #1-#29, gen(1150, 1120, 1130, 1115, 1125, 1110, 1080, 985, 960, 940, 930, 950) | As S29, but #30 closes 2.17 V_r above the edge: ACCEPTED #38 and no REOPEN; r1 stays in the ledger |
+| S31 Return too late | #1-#29, gen(1134), 5 times gen(1120, 1130, 1115, 1125, 1110), gen(985, 960, 940) | A new range forms at #36 and breaks out downward at #56; REENTRY r1 #56, ACCEPTED #57, 27 bars after the breakout: no REOPEN |
+| S32 Newer range removed | #1-#29, gen(1134), 14 bars zz(1105, j, 0.3), gen(975, 930, 950, 960, 940) | FORMING #36 above r1; BREAKOUT_DOWN and REENTRY #45; ACCEPTED and REOPEN #46: the newer range, whose breakout is PENDING, disappears without a record; r1 continues with Core 873 to 1134 |
+| S33 Returned moves | Core mode: #1-#29, gen(845, 900, 950, 815, 910, 960, 905, 955, 1035, 960, 1030, 950, 900) | BREAKOUT_DOWN #30; FAILED and MOVED #31: the moves below reached 819 (#22) and 845 (#30), so the bottom moves to 845. MOVED #34: 815 (#33) is the furthest now, 819 the second-furthest. MOVED #41: above, 1035 and 1030, so the top moves to 1030. Core 819 to 1030 at #42 |
+| | Full mode: #1-#29, gen(930, 860, 800, 752, 850, 900, 950, 890, 830, 770, 712, 850, 900, 950) | EXCURSION #33 and #40; MOVED #41: the Core bottom falls to 752 and the Full bottom to the wick 695.3 |
+| S34 Drawn zone | #1-#29, gen(1040, 1045, 1035, 960, 900, 950, 1066, 1068, 1070, 1067, 960, 900, 950) | The move #30 to #32 has 3 closes: the zone's top becomes 1045. The move #36 to #39 has 4: the zone stays. The Core top moves to 1045 at #40, because it is the second returned move. Zone 819 to 1045, taps 4/2 at #42 |
 
 **Sideways suites.** The prefix is #1-#13, followed by 300 gen bars. There are 30 seeds per suite, and run r uses seed x_0 = 104729 r.
 
@@ -1143,40 +1303,35 @@ N2 persistent  y_j = 0.875 y_{j-1} + 0.75 V sqrt(0.9375) z_j, y_0 = 0, c_j = 950
 N3 fat tails   N2 with t4 in place of z
 ```
 
-Rates per 100 sideways bars with the default rules:
+Rates per 100 sideways bars with the default rules. "Alerts" counts FORMING, BREAKOUT and FAILED:
 
-| Suite | median TR | FORMING | BREAKOUT | FAILED | LEFT | all alerts | bars in a range |
-|---|---|---|---|---|---|---|---|
-| N1 | 65.3 | 0.33 | 0.57 | 0.57 | 0.00 | 1.47 | 98% |
-| N2 | 67.2 | 0.63 | 0.57 | 0.16 | 0.17 | 1.36 | 27% |
-| N3 | 60.7 | 0.82 | 0.72 | 0.12 | 0.19 | 1.67 | 26% |
+| Suite | median TR | FORMING | BREAKOUT | FAILED | LEFT | alerts | bars in a range | MOVED | REOPEN |
+|---|---|---|---|---|---|---|---|---|---|
+| N1 | 65.3 | 0.33 | 0.33 | 0.33 | 0.00 | 1.00 | 98% | 1.80 | 0.00 |
+| N2 | 67.2 | 0.66 | 0.72 | 0.43 | 0.20 | 1.81 | 58% | 1.89 | 0.03 |
+| N3 | 60.7 | 1.00 | 1.20 | 0.44 | 0.20 | 2.64 | 50% | 1.23 | 0.11 |
 
 The same suites in Taps mode:
 
-| Suite | median TR | FORMING | BREAKOUT | FAILED | LEFT | all alerts | bars in a range |
-|---|---|---|---|---|---|---|---|
-| N1 | 65.3 | 0.33 | 0.24 | 0.24 | 0.00 | 0.82 | 98% |
-| N2 | 67.2 | 0.63 | 0.51 | 0.13 | 0.18 | 1.28 | 29% |
-| N3 | 60.7 | 0.80 | 0.73 | 0.18 | 0.19 | 1.71 | 30% |
+| Suite | median TR | FORMING | BREAKOUT | FAILED | LEFT | alerts | bars in a range | MOVED | REOPEN |
+|---|---|---|---|---|---|---|---|---|---|
+| N1 | 65.3 | 0.33 | 0.23 | 0.23 | 0.00 | 0.80 | 98% | 0.71 | 0.00 |
+| N2 | 67.2 | 0.60 | 0.64 | 0.40 | 0.20 | 1.64 | 64% | 1.63 | 0.07 |
+| N3 | 60.7 | 0.97 | 1.17 | 0.47 | 0.20 | 2.60 | 56% | 1.18 | 0.09 |
 
-Three rule changes have moved the Core rates of N2 and N3 so far. N1 is the same at every stage.
+How the Core rates have changed:
 
-| Stage (FORMING / BREAKOUT / FAILED / LEFT / all alerts) | N2 | N3 |
-|---|---|---|
-| before the quiet continuation (4.4) | 0.52 / 0.47 / 0.18 / 0.19 / 1.17 | 0.69 / 0.58 / 0.14 / 0.23 / 1.41 |
-| with it (D12), restart at 0.25 V | 0.54 / 0.48 / 0.19 / 0.21 / 1.21 | 0.72 / 0.61 / 0.14 / 0.23 / 1.48 |
-| restart at 0.75 V (D18) | 0.62 / 0.46 / 0.16 / 0.24 / 1.23 | 0.83 / 0.64 / 0.12 / 0.28 / 1.60 |
-| two-bar breakout (D20), in force | 0.63 / 0.57 / 0.16 / 0.17 / 1.36 | 0.82 / 0.72 / 0.12 / 0.19 / 1.67 |
+| Stage (FORMING / BREAKOUT / FAILED / LEFT / alerts) | N1 | N2 | N3 |
+|---|---|---|---|
+| before the quiet continuation (4.4) | 0.33 / 0.57 / 0.57 / 0.00 / 1.47 | 0.52 / 0.47 / 0.18 / 0.19 / 1.17 | 0.69 / 0.58 / 0.14 / 0.23 / 1.41 |
+| with it (D12), restart at 0.25 V | as before | 0.54 / 0.48 / 0.19 / 0.21 / 1.21 | 0.72 / 0.61 / 0.14 / 0.23 / 1.48 |
+| restart at 0.75 V (D18) | as before | 0.62 / 0.46 / 0.16 / 0.24 / 1.23 | 0.83 / 0.64 / 0.12 / 0.28 / 1.60 |
+| two-bar breakout (D20), 0.9.0 to 0.9.3 | as before | 0.63 / 0.57 / 0.16 / 0.17 / 1.36 | 0.82 / 0.72 / 0.12 / 0.19 / 1.67 |
+| 1.0 (D25), in force | 0.33 / 0.33 / 0.33 / 0.00 / 1.00 | 0.66 / 0.72 / 0.43 / 0.20 / 1.81 | 1.00 / 1.20 / 0.44 / 0.20 / 2.64 |
 
-The suites count engine events, so the minimum length for alerts (8.2, D22) doesn't change the tables above. With it, the script sends fewer alerts (N_alert = 12, per 100 bars, measured with a throwaway model that reproduces the tables above exactly):
-
-| Suite | NEW RANGE | BREAKOUT | FAILED | all alerts, Core | all alerts, Taps |
-|---|---|---|---|---|---|
-| N1 | 0.33 | 0.57 | 0.57 | 1.47 | 0.82 |
-| N2 | 0.44 | 0.46 | 0.14 | 1.04 | 0.97 |
-| N3 | 0.53 | 0.46 | 0.08 | 1.07 | 1.13 |
-
-Without the restriction to the side of rDir, the quiet continuation would have brought N3 to 0.64 breakouts and 0.16 failed breakouts. The 0.75 V restart forms more ranges and fails fewer breakouts. The ratio of breakouts to formed ranges falls from about 0.9 to 0.75 (N2) and from about 0.85 to 0.77 (N3). The two-bar clause turns about a third of the quiet LEFT endings into breakouts, and raises that ratio to 0.90 (N2) and 0.88 (N3).
+- **N1 (choppy)** gets calmer: the returned moves widen the range, so the same edge is not broken again and again.
+- **N2 and N3** get busier: a range forms right after a breakout, and a breakout has 5 instead of 3 bars to fail.
+- **Minimum length:** the suites count engine events. The minimum length for alerts (8.2, D22) and the switch for failed breakouts (D30) lower the number of messages, not these rates.
 
 Breakout alerts per 100 bars by variant (N1 / N2 / N3), measured before the quiet continuation:
 
@@ -1187,7 +1342,7 @@ Breakout alerts per 100 bars by variant (N1 / N2 / N3), measured before the quie
 | 2.0 with rec | 0.29 / 0.38 / 0.40 | |
 | plain 25% Core | 0.57 / 0.36 / 0.44 | 98% / 18% / 16% |
 
-Three exceptions are granted: the quiet continuation (D12), the N3 breakouts of the 0.75 V restart (D18) and the two-bar breakout (D19, D20). Apart from them, no rule change may raise any suite's BREAKOUT or FAILED rate. The rates in the two tables above are the current ceilings. The release target is D2.
+Up to 0.9.3, no rule change was allowed to raise a suite's BREAKOUT or FAILED rate, with exceptions for D12, D18 and D20. Version 1.0 exceeds these ceilings on N2 and N3, and the N3 breakouts exceed the release target of D2 (1 per 100 bars). The owner accepts this (D25). The rates in the first two tables are the new ceilings.
 
 ### 12.6 Reference case walk-through: GBPUSD 15m, 2026-12-11
 
@@ -1268,7 +1423,7 @@ Output at #19: the faint candidate outline of #14 to #18 becomes a solid box ove
 
 Full stays 771 to 1107. n = 16 after #29. The peak rule gives the 25% threshold on every r1 bar.
 
-#### 12.6.4 Breakout (#30 to #33)
+#### 12.6.4 Breakout (#30 to #35)
 
 At #30 (close 842) the bar is a **BREAKOUT_DOWN by strong bar**:
 
@@ -1276,20 +1431,21 @@ At #30 (close 842) the bar is a **BREAKOUT_DOWN by strong bar**:
 - The move is -158 px = 2.29 V_r, above rec = 136 px (#16).
 - The close is below the midpoint 921, and there is no gap.
 - r1 freezes with Core 873 to 1000, Full 771 to 1107, n = 16 and vR = 69.0. It is a reversal.
-- The U = V scan does not fire (2.36 V < 3.0), so the slot enters EXIT down with X = 842 and O = 1000.
+- The slot enters IMPULSE down with X = 842 and O = 1000. The U = V scan does not fire (2.36 V < 3.0), so there is no IMPULSE event.
 - Output: a dashed box, a triangle down and the second alert.
 
 | Bar | Close | Output |
 |---|---|---|
-| #31 | 841 | k = 1 (a close >= 873 would fail it); EXIT bar 1 |
-| #32 | 743 | k = 2; IMPULSE down: N = 3 from #29, 257 px = 3.84 V, ER 1.00; X = 743, O = 1000 |
-| #33 | 728 | CONFIRMED; r1 is BROKEN, ended style, extends right; relevance from #34 |
+| #31 | 841 | k = 1 (a close >= 873 would fail it); X = 841 |
+| #32, #33 | 743, 728 | k = 2, 3; X follows |
 
 #### 12.6.5 Down leg and bounce (#34 to #47)
 
 | Bar | Close | Phase after | Output |
 |---|---|---|---|
-| #34-#37 | 676, 670, 586, 394 | IMPULSE | X follows; cancel level at X = 394 is 697 |
+| #34 | 676 | IMPULSE | k = 4; X follows. The close lies 2.86 V_r below 873, so r1 will not be able to reopen (4.5) |
+| #35 | 670 | IMPULSE | CONFIRMED (k = 5); r1 is BROKEN, ended style, extends right; relevance from #36 |
+| #36, #37 | 586, 394 | IMPULSE | X follows; cancel level at X = 394 is 727.3 |
 | #38 | 480 | CANDIDATE | s = #38 |
 | #39-#42 | 527, 536, 463, 398 | CANDIDATE | n = 2 to 5; ER_cand 1.00, 1.00, 0.13, 0.42; V_r 87.0, 87.0, 87.0, 77.4; crossings 1, 1, 2, 1; retracement at most 23%; n < 6 |
 | #43 | 333 | IMPULSE | RESTART, 0.91 V below X |
@@ -1335,26 +1491,26 @@ Bit 16 is set from #59, so the text reads `15m forming, 18 bars, migrating up`. 
 
 | Item | Expected |
 |---|---|
-| r1 | BROKEN, UNTESTED, age 35 (last acceptance event #30, the breakout bar); Core 873 to 1000; Taps 873 to 1009; taps 3/2; only the down side seen; extended right. Full mode: age 33 (breakout #32), taps 3/3 |
-| r2 | FORMING, n = 18, Core 154 to 361, Full 134 to 397, Taps 152 to 361, taps 2/1, migrating up |
+| r1 | BROKEN, UNTESTED, age 35 (last acceptance event #30, the breakout bar); Core 873 to 1000; Taps 873 to 1009; drawn zone 819 to 1000; taps 3/1; only the down side seen; extended right. Full mode: age 33 (breakout #32), taps 0/1 |
+| r2 | FORMING, n = 18, Core 154 to 361, Full 134 to 397, Taps 152 to 361, drawn zone 154 to 369, taps 0/1, migrating up |
 | Candidate outlines | shown while candidates existed (#12, #14-#18, #38-#42, #44-#46, #48-#52); none at #65 |
 | Markers and alerts | diamond #19, triangle down #30, diamond #53; alerts #25, #30 and #59, with the 12-bar rule (8.2; #19, #30 and #53 without it) |
-| Events | #7 IMPULSE, #12 CANDIDATE, #13 RESTART, #14 CANDIDATE, #19 FORMING, #30 BREAKOUT_DOWN, #32 IMPULSE, #33 CONFIRMED, #38 CANDIDATE, #43 RESTART, #44 CANDIDATE, #47 RESTART, #48 CANDIDATE, #53 FORMING |
+| Events | #7 IMPULSE, #12 CANDIDATE, #13 RESTART, #14 CANDIDATE, #19 FORMING, #30 BREAKOUT_DOWN, #35 CONFIRMED, #38 CANDIDATE, #43 RESTART, #44 CANDIDATE, #47 RESTART, #48 CANDIDATE, #53 FORMING |
 
 #### 12.6.9 Full mode
 
 - #19: FORMING, Full 771 to 1107.
 - #30 (842) and #31 (841) join, because they lie inside Full and above zLo (786.75, then 786.00 with V_r 69.6). n becomes 18.
 - #32: BREAKOUT_DOWN by impulse. N = 3 from #29 is 257 px = 3.72 V_r, ER 1.00. The close is 0.41 V_r below 771. The bar moves 1.42 V_r, below both 1.5 V_r and rec = 158 px. The slot enters IMPULSE directly. r1 freezes with Full 771 to 1107, n = 18 and vR 69.0, and O = 1107.
-- #35: CONFIRMED.
+- #37: CONFIRMED.
 - #38 to #65 follow Core mode: FORMING r2 at #53 (Full 134 to 282) and Full 134 to 397 at #65. Full-mode shift codes for #54 to #65: 65, 64, 65, 0, 64, 81, 17, 80, 80, 81, 16, 80.
 
 #### 12.6.10 The old lower zone (illustrative, not in T8)
 
 Whether a range exists in the lower zone depends on history before #1. The visible bars #1 to #5 have bodies within 209 to 286 px, while the marked zone spans 100 to 352. If a FORMING range R0 (Core 100 to 352, V_r 67, rec below 127 px) existed when #6 closes:
 
-- #6 BREAKOUT_UP by strong bar: close 413 >= 368.75, move 1.90 V_r, close above the midpoint 330.5, and the gap is against the breakout. The slot enters EXIT, with O = 100.
-- #7 IMPULSE (the 12.6.1 window); CONFIRMED #9. The later events are unchanged.
+- #6 BREAKOUT_UP by strong bar: close 413 >= 368.75, move 1.90 V_r, close above the midpoint 330.5, and the gap is against the breakout. The slot enters IMPULSE, with O = 100.
+- CONFIRMED #11. No IMPULSE event at #7, because the slot is already in IMPULSE up. The later events are unchanged.
 - #43 REENTRY (333); #47 ACCEPTED.
 - #53 LINK with ov 100%: band 152 to 232, R0 border 2 px, "in old value", and the alert names the overlap.
 - At #65 the band is 154 to 352. R0's last acceptance event is #62, so its age is 3. It is not consumed, because that needs a close <= 83.25.
@@ -1368,67 +1524,74 @@ A 1H slot forms no range here. For all four hour alignments, with or without par
 - No IMPULSE, EXCURSION, NOJOIN or breakout inside r1 (#20 to #29) or r2 (#54 to #65).
 - No opposite impulse at #16.
 - No breakout at #22 or #29.
-- No IMPULSE at #30 or #31.
-- No FAILED at #31 to #33.
+- No IMPULSE event at #30 to #37.
+- No FAILED at #31 to #35, no REOPEN, no MOVED.
 - No range from the #38 to #42 bounce, and no restart at #46 or #49.
 - #63 joins.
 
 #### 12.6.13 Sensitivity
 
-Each row changes one value. "Same alerts" means FORMING, BREAKOUT and FAILED on the same bars. T8 reruns every row. Core mode:
+Each row changes one value. "Same alerts" means FORMING, BREAKOUT and FAILED on the same bars. The rows come from the throwaway model of the 1.0 rules, whose other outputs the harness has confirmed (12.2). Core mode:
 
 | Parameter | Default | Same alerts | Outside that span, or notes |
 |---|---|---|---|
-| V (fixed) | 67 px | 30 to 105 | Edges identical from 48 to 105. At 30 to 47, #63 is an EXCURSION (r2: n = 17, Core 154 to 339, Full 134 to 395). At 106 and 107, 158 < 1.5 V_r: #30 and #31 join and the breakout comes at #37 with the same frozen Core. From 108, no r2. Below 30, no r1 |
-| K | 3.0 | 2.25 to 4.75 | At 2.0, #16 is an opposite impulse and r1 never forms. From 5.0 no impulse comes within the exit window, IDLE at #38, no r2. At 6.0 nothing |
-| M | 6 | 6 only | 7 and 8: forming at #20 and #54, or #21 and #55. 9 and 10: no r2. 5: r2 at #52 with Full 134 to 244 ends LEFT #57. 4: false range #41, false breakout #47 |
+| V (fixed) | 67 px | 30 to 105 | Edges identical from 48 to 105. At 30 to 47, #63 is an EXCURSION (r2: n = 17, Core 154 to 339, Full 134 to 395). From 106, #30 joins and the breakout comes at #37 with the same frozen Core. Below 30, no r1 |
+| K | 3.0 | 2.20 to 5.95 | Up to 2.15, #16 is an opposite impulse and r1 never forms. At 6.0 nothing |
+| M | 6 | 6 only | 7 and 8: forming at #20 and #54, or #21 and #55. 9 and 10: no r2. 5: r2 at #52 ends LEFT #57. 4: false range #41, false breakout #47 |
 | tau | 0.25 | 0.05 to 0.40 | Edges identical from 0.20. At 0.10 and 0.15, #63 is an EXCURSION (at 0.05 also #59). From 0.45, #30 joins and the breakout comes at #32 by impulse |
 | Candidate restart | 0.75 V | 0.05 to 2.10 | Edges identical in the whole span; only the RESTART bars move. At 2.15, #13 no longer restarts and r1 forms at #17. From 2.20, #47 doesn't either, and r2 forms at #48 with Full 134 to 600 |
 | Strong bar | 1.5 V_r | 1.0 to 2.2 | From 2.3, breakout at #32 by impulse |
 | Two-bar move | 2.0 V_r | 1.0 to 3.0 (whole tested span) | |
 | Two-bar distance | 1.5 V_r | 0.70 to 3.0 | At 0.65 or less, #22 is a two-bar breakout that fails at #23 |
-| Range record, gap guard | on | on or off | not triggered on the reference |
-| Impulse efficiency / cancel / density floor | 0.6 / 0.5 / 1/8 | whole tested spans (0.4 to 0.8 / 0.3 to 0.8 / 0 to 0.25) | |
-| Forming efficiency | 0.5 | 0.20 to 0.90 | at 0.15 or less, no r2 |
+| Impulse efficiency / cancel / density floor | 0.6 / 0.55 / 1/8 | whole tested spans (0.4 to 0.8 / 0.3 to 0.8 / 0 to 0.25) | |
+| Forming efficiency | 0.5 | 0.20 to 0.95 | at 0.15 or less, no r2 |
 | Midline crossings | 2 | 0 to 2 | 3: r1 at #21; 4: r1 at #24; no r2 |
-| Core distance | 1.25 V_r | 0.75 to 2.0 | Same alerts down to 0.5, but at 0.5 to 0.6 #22 is an EXCURSION and r2 ends LEFT at #59; at 0.65 and 0.70, #56, #59, #60 and #63 are excursions. At V = 40, r2 ends LEFT for every value up to 1.0 |
-| V_r floor | 0.6 | 0 to 0.8 | Without the floor: no r1 at V <= 48 px; at 49 to 53 px, #22 is a breakout by impulse that fails at #23 |
-| Coverage share | 0.25 | 0.15 to 0.35 | Edges identical at 0.20 and 0.25. r1 freezes at 873 to 1009 (0.15) or 873 to 993 (0.30 and 0.35). At 0.40 the Core bottom is 952, and #22 is a two-bar breakout. At 0.10, Core bottom 819 and breakout at #32 |
+| Core distance | 1.25 V_r | 0.40 to 2.0 | Edges identical from 0.75. At 0.4 to 0.6, #22 is an EXCURSION and r2 ends LEFT at #59; at 0.65 and 0.70, #56, #59, #60 and #63 are excursions |
+| V_r floor | 0.6 | 0 to 0.8 (whole tested span) | |
+| Coverage share | 0.25 | 0.25 to 0.35 | r1 freezes at 873 to 993 (0.30 and 0.35). At 0.10 to 0.20 the breakout comes at #32. At 0.40 the Core bottom is 952, and #22 is a breakout |
 | Peak factor | 0.5 | 0.30 to 0.80 | Edges identical at 0.35 to 0.50. r2 at #65: 152 to 369 (0.30), 177 to 339 (0.55 to 0.65), 178 to 324 (from 0.70) |
-| Pending bars / exit window | 3 / 8 | 1 to 5 / 1 to 12 | only CONFIRMED moves; at exit window 1, IDLE at #31 and the same cycle starts at #32 |
+| Pending bars | 5 | 1 to 8 | only CONFIRMED moves |
+| Reopening: bars / distance | 24 / 2.0 V_r | 0 to 48 / 1 to 8 | no effect on the reference |
 
 Full mode:
 
-- The #32 breakout holds for V from 30 to 74. It moves to #36 at 75 to 78 and to #37 at 79 to 107, with the same frozen edges. At the window's own median of 99 px, Full signals seven bars after Core.
-- K: same alerts at 2.25 to 3.0; #36 at 3.25; #37 at 3.5 to 4.75.
+- The #32 breakout holds for V from 30 to 74. It moves to #36 at 75 to 78 and to #37 from 79, with the same frozen edges. At the window's own median of 99 px, Full signals seven bars after Core.
+- K: same alerts at 2.20 to 3.20; #36 at 3.25 to 3.40; #37 at 3.45 to 5.95.
 - V_r floor: same alerts up to 0.60; #36 at 0.65; #37 from 0.70.
 - tau from 0.45: breakout at #34.
-- The strong-bar factor has no effect, because rec decides #32.
+- The strong-bar factor and the two-bar distance have no effect; rec decides #32. The coverage share has none on the alerts either.
+- Core distance 0.4 to 0.6: r2 ends LEFT at #62.
 - All other rows match Core mode.
+
+Taps mode: as Core mode, except that a coverage share of 0.20 or less moves the breakout to #32 in both.
 
 #### 12.6.14 Taps
 
-**r1.** The tap envelope is 873 to 1009 on every bar (the forming Core; later Cores lie inside it). The bands are c >= 975 and c <= 907, and the midline is 941.
+**r1.** Its drawn zone is 873 to 1009 at first. #22 closes at 819, more than tau * V_r below it, and #23 comes back inside: the zone's bottom becomes 819 from #23 on, and the taps are counted again. From #23 on the zone is 819 to the Core's top.
 
-| Bar | Close | Tap | Taps top/bottom after | Note |
+| Bar | Close | Drawn zone after | Taps top/bottom after | Note |
 |---|---|---|---|---|
-| #15 | 1009 | top 1 | 1/0 | replayed at #19 |
-| #16 | 873 | bottom 1 | 1/1 | replayed; below the midline, so the top is armed again |
-| #17, #18 | 976, 993 | top 2 | 2/1 | replayed; one visit; the bottom is armed again |
-| #19 | 956 | | 2/1 | FORMING; no TAP flag, because #19 itself is no tap |
-| #21 | 896 | bottom 2 | 2/2 | TAP_BOTTOM; the tap runs to #28 with level 819 (#22) |
-| #29 | 1000 | top 3 | 3/2 | TAP_TOP; the bottom tap is complete and 819 becomes the pending bottom level |
-| #30 | 842 | | 3/2 | breakout; counts and envelope frozen |
+| #19 | 956 | 873 to 1009 | 1/1 | FORMING. Closes of #14 to #19: top visit #15, turned at #16; bottom visit #16, turned at #17; top visit from #17 is still running |
+| #21 | 896 | 873 to 1009 | 2/1 | the close is below the midline 941: the visit of #17 and #18 is complete |
+| #22 | 819 | 873 to 1009 | 2/1 | a move outside with one close |
+| #23 | 899 | 819 to 1009 | 2/0 | recount with the new zone: the visit at #16 (873) is now above the bottom band, #22 is a running bottom visit |
+| #24 | 927 | 819 to 1009 | 2/1 | at or beyond the midline 914: the bottom visit is complete |
+| #29 | 1000 | 819 to 1000 | 2/1 | a top visit starts |
+| #30 to #35 | 842 to 670 | 819 to 1000 | 3/1 | breakout down: the running top visit counts, because price left on the other side. The bottom visit from #30 does not count |
 
-**r2.** The forming Core is 152 to 232 (bands 212 and 172, midline 192). Replayed at #53: #48 top 1, #49 bottom 1, #52 and #53 top 2, so r2 forms with taps 2/1. From #54 on the envelope's top follows the Core (152 to 361 at #65). Every close stays above the midline, so no further tap is counted: 2/1 at #65.
+Tap points of r1: top #15 (1009), #18 (993), #29 (1000); bottom #22 (819). A fifth point, the running bottom visit with its furthest close at #34 (676), has no number; the points freeze when the breakout is confirmed at #35.
 
-**Full mode.** As Core mode up to #29. #30 (842) joins and is a bottom tap (3/3).
+**r2.** At #53 the zone is 152 to 232 with taps 1/1. The closes keep rising, so the zone follows: 279 at #54, 326 at #58 and 369 at #65 as its top level, always the furthest close of a short move above. With the larger zone only the bottom visit #49 remains: 0/1 from #54 to #65.
+
+**Full mode.** The zone of r1 is the Full box, 771 to 1107: taps 0/1.
+
+**Tap envelope.** It is 873 to 1009 for r1 on every bar, and follows the Core's top for r2 (152 to 361 at #65). Events: TAP_BOTTOM #21, TAP_TOP #29. In Full mode also #30.
 
 **Taps mode.** The events, statuses and phases of every bar equal Core mode. Differences:
 
 - #30: the breakout is measured against 873 (the close is 0.45 V_r below it, as in Core mode); r1 freezes with Taps 873 to 1009, and O = 1009.
 - Shift codes: #26 and #29 carry 64 (only the Core changed). #54 to #65: 65, 65, 64, 0, 65, 81, 80, 81, 81, 81, 16, 81.
-- No bar of r1 or r2 pairs two tap levels, so the envelope moves only with the Core.
+- No bar of r1 or r2 pairs two levels, so the envelope moves only with the Core.
 
 ### 12.7 Calibration
 
@@ -1439,7 +1602,7 @@ Full mode:
   - unlabelled alerts per labelled range
   - alerts per 100 unlabelled sideways bars
   - the suite rates of 12.5
-- Release targets, for version 1.0 (D21):
+- Release targets, set for version 1.0 (D21). Version 1.0 misses them and is released anyway (D25):
   - at least 80% on both detection shares
   - at most one unlabelled alert per labelled range
   - the sideways budget of D2
@@ -1633,6 +1796,37 @@ Tested on the same verdicts and not adopted:
 - **No effect.** The main test misses every criterion: 0.1 points above chance (standard error 1.7), 0.5 points above the placebo trades (standard error 1.8), 11 of 20 charts above chance. The idea is dropped. Trades with or against the impulse, and shorter ranges, don't differ from chance either.
 - **Failure rate by length:** 804 of 3,864 breakouts from ranges with at least 12 joined bars end FAILED, and 334 of 1,615 from shorter ones (21% each). The 12-bar rule therefore removes about 30% of the breakout alerts, but it doesn't lower the share of failed ones. What speaks for it is only the owner's judgement of the ranges.
 
+**Version 1.0 on real charts (D25).** Both versions ran on the same 24 charts (15m; 21 currency pairs and 3 stock indices; 476,929 bars), with a throwaway model that matches the Pine engine bar by bar on all cases of 12.5.
+
+| Measured | 0.9.3 | 1.0 |
+|---|---|---|
+| Ranges formed | 5,536 | 6,992 |
+| Bars in a range | 30% | 48% |
+| Breakouts, all ranges | 4,960 | 7,101 |
+| of these, failed | 22.9% | 33.5% |
+| Breakouts of ranges with at least 12 bars (these send an alert) | 3,528 | 5,311 |
+| of these, failed | 23.2% | 33.9% |
+| NEW RANGE and BREAKOUT messages per chart and day, 12-bar rule | 1.5 | 2.1 |
+| the same with FAILED messages | 1.7 | 2.5 |
+| Height of the Core in V_r: median / 99% of the ranges | 1.5 / 4.0 | 1.7 / 6.7 |
+
+The 18 labelled cases, measured again in TradingView with the same tool for both versions:
+
+| Measured | 0.9.3 | 1.0 |
+|---|---|---|
+| Ranges detected | 14 of 18 | 14 of 18 |
+| Breakouts | 8 of 15 | 7 of 15 |
+| Unlabelled alerts, default inputs | 23 | 37 |
+| Unlabelled alerts with failed breakouts | 23 | 45 |
+
+- **Labelled cases:** case 12 is found now, because of the 55% cancel. Case 2 is lost: an older range continues there, so the breakout alert on the labelled bar belongs to that range and doesn't count. [The case file](../tests/cases/calibration.md) has the results per case.
+- **Why more fail:** mostly because a breakout now has 5 bars to fail. Within the first 3 bars, 24.1% fail, against 22.9% before. Bars 4 and 5 add the rest.
+- **By kind (1.0):** strong bar 36.4%, impulse 38.5%, two bars 17.1%. Before: 25.4%, 27.2% and 9.1%.
+- **Returned moves (3.8):** an edge moves in 33% of the ranges.
+- **Reopening (4.5):** 216 ranges continue after a confirmed breakout, about one confirmed breakout in 22.
+- **Core height:** 90% of the ranges are at most 3.6 V_r tall, the tallest is 14.0 V_r.
+- **No prediction:** nothing here says which way price goes after a breakout. The study above ("What follows a breakout") still applies: a breakout reports an event.
+
 ## 13. Milestones
 
 | Milestone | Scope | Exit criteria |
@@ -1640,14 +1834,17 @@ Tested on the same verdicts and not adopted:
 | M0 Probes | P1 to P8 | results recorded in CLAUDE.md; design changes made here first |
 | M1 Units and impulses | TR, expanding V, cw, scan | the scan on every bar fires up at #7 to #11 and #13 and down at #32 to #37 and #47, nowhere else; called only on every third bar, it gives identical results on those bars; V equals an array median, including warm-up |
 | M2 Forming | phases to FORMING, Core, zone, NOJOIN, candidate and forming boxes, shift code | 12.6.1 to 12.6.3; 12.6.9 to #31; S7; S16 |
-| M3 Endings | record, gap guard, EXIT, pending, FAILED, CONFIRMED, LEFT with deferral, DISSOLVED, STALE; native alerts and markers | 12.6.4 to 12.6.7; 12.6.9 (#32 by impulse); S1 to S12, S14, S15, S17 to S19 (S3: no IMPULSE after LEFT); N1 to N3; T1 |
+| M3 Endings | record, gap guard, EXIT (removed in 1.0), pending, FAILED, CONFIRMED, LEFT with deferral, DISSOLVED, STALE; native alerts and markers | 12.6.4 to 12.6.7; 12.6.9 (#32 by impulse); S1 to S12, S14, S15, S17 to S19 (S3: no IMPULSE after LEFT); N1 to N3; T1 |
 | M3a Taps | tap counts, tap envelope, Taps boundary, maturity label and alert, quiet continuation | 12.6.14; S20 to S22; N1 to N3 in Core and Taps mode; T1; the second calibration case on the real chart (11.1) |
 | M4 Ledger | relevance, retention, export, renderer | 12.6.8; S11, S23 to S25; budget with 30 kept |
 | M5 Overlap | links, bands, texts, re-entry alert | S13, S26; on the real chart, if a lower-zone range is found, r2 links to it with ov >= 0.3 |
 | M6 Higher timeframes | validation, request sites with export, arrival, alerts, status table (early warning parked, D15) | P3, P8, T2, T7 |
 | M7 Robustness | invariants, profiling | T3 to T6, T9; no invariant warning on 5 symbols × 3 timeframes |
 | M8 Beta release | calibration (12.7), README, case file of the labelled cases | T8 and the reference day pass; the measured rates are published in the README, also where they miss the targets of 12.7 (D21); README covers inputs, alerts, usage, status and known limits |
-| M9 Version 1.0 | more labelled cases from real use, with sideways stretches | 12.7 targets met, including the sideways budget (D2) |
+| M9 Version 1.0 | the rules of the owner's trial version (3.8, 3.9, 4.5, 5 pending bars, 55% cancel, no EXIT phase), tap numbers, two new alert switches, both harness scripts, README and description | T8 and the runtime checks pass; the 18 labelled cases and 24 real charts are measured again, and the README names the rates, also where they miss the targets of 12.7 (D25) |
+| after 1.0 | more labelled cases from real use, with sideways stretches | 12.7 targets, including the sideways budget (D2) |
+
+The exit criteria of M1 to M8 name the bars and events of their time. The current values are those of 12.5 and 12.6.
 
 ## 14. Risks and open questions
 
@@ -1655,11 +1852,13 @@ Tested on the same verdicts and not adopted:
 
 | Risk | Mitigation |
 |---|---|
-| Calibration rests on few cases: one digitised chart and 18 labelled cases, most of which were also used to find the rule changes of M8 | the first release is a beta that names its measured rates (D21); 20 to 30 labelled cases with sideways stretches before version 1.0; only K and M are inputs |
-| Narrow margins: only M = 6 keeps all alert bars; #63 joins by 0.07 V; edges hold only for coverage shares 0.20 to 0.25 | track in calibration; do not expose as inputs |
+| Calibration rests on few cases: one digitised chart and 18 labelled cases, most of which were also used to find the rule changes of M8 | the README names the measured rates (D21, D25); more labelled cases with sideways stretches after 1.0; only K and M are inputs |
+| The rules of 1.0 come from the owner's use of a trial version, not from a blind test. More breakouts are signalled, and a larger share of them fails (12.7) | measured rates in the README; failed breakouts send no message by default (D30) |
+| A slow, wide grind pulls the edge along: each swing beyond the edge that comes back moves it (S4, 3.8) | none yet; in 24 markets the Core is at most 3.6 V_r tall in 90% of the ranges and at most 14.0 V_r (12.7) |
+| Narrow margins: only M = 6 keeps all alert bars; #63 joins by 0.07 V; the breakout bar holds only for coverage shares of 0.25 to 0.35 | track in calibration; do not expose as inputs |
 | The real V (about 102 px) is near the top of the robust Core span of 30 to 105 px (0.45 to 1.57 × 67); Full holds only to 74 px | Core is the default; check the reference at the real V on the real chart in every milestone from M2 on |
 | Full mode reacts late at a higher V | Core is the default; documented |
-| Sideways data still alerts: 1.0 to 1.5 alerts per 100 bars in the suites (Core, with the 12-bar rule; 1.4 to 1.7 without) | rec; suites as ceilings; D1, D2, D22 |
+| Sideways data still alerts: 1.0 to 2.6 events with an alert per 100 bars in the suites (Core, without the 12-bar rule) | rec; suites as ceilings; D1, D2, D22, D25 |
 | A slow drift stretches the Core (S9: 6.4 V tall) | migration bit and text; density floor; D3 |
 | The 100-bar median mixes sessions; gaps can still create impulses (the guard covers breakouts only) | measure in calibration |
 | Requested slots show events one chart bar after the slot close | inherent to non-repainting; the early warning is parked (D15) |
@@ -1669,7 +1868,7 @@ Tested on the same verdicts and not adopted:
 
 ### 14.2 Open questions for the project owner
 
-The decisions D1 to D21 and their status are listed under "Decisions" at the end of this document.
+The decisions D1 to D31 and their status are listed under "Decisions" at the end of this document.
 
 ## Changes from review
 
@@ -1771,9 +1970,27 @@ Three days of live use led to a new display (D24). The change is on the chart si
 - **Former look:** View "Detailed", Colours "Timeframe", Past ranges "Bands" and "Show POC" off give the boxes of 0.9.2, with the texts in labels.
 - **Input order:** the new inputs are declared last and shown in the group "Display".
 
+## Changes in 1.0
+
+Between 0.9.3 and 1.0 the owner used a trial version with more rules, next to the public one. Version 1.0 takes over its rules (D25). The engine changes, so every expected value of 12.5 and 12.6 was worked out again.
+
+- **Next range right after a breakout** (4.2, D26): the phase EXIT is gone. Every breakout starts the next cycle at once.
+- **A breakout is confirmed after 5 bars** instead of 3 (4.3, D26).
+- **The cancel limit is 55%** instead of 50% (3.2, D26).
+- **Returned moves** (3.8, D28): the second move outside on the same side that comes back moves the edge.
+- **Reopening** (4.5, D29): a confirmed breakout that comes back soon and not from far continues the old range.
+- **Drawn zone and taps** (3.7, 3.9, D27): the box includes the levels of short moves outside. Taps are counted at this box, after the turn, and numbered on the chart (10.9). The tap envelope and the boundary "Taps" work as before.
+- **Alerts** (8.2, 8.6, D30): failed breakouts have their own switch, off by default. A second switch, also off, holds back breakout alerts in the first 6 hours of the trading day. "Range mature" is sent once per range.
+- **Events:** REOPEN and MOVED are new, the phase code 5 is gone, and the state array carries the tap points (7.3, 11.3).
+- **Harness:** two scripts instead of one, with checksums over every output of every bar (12.2). S29 to S34 are new cases.
+- **Name** (D31): "Impulse Fair Value Range". The short title stays FVR.
+- **Input order:** the three new inputs are declared last.
+
+Tried in the trial version and left out of 1.0: alerts only on certain days by the shape of the day's profile, and a machine-readable alert format (D9).
+
 ## Decisions
 
-Status as of 2026-12-19. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
+Status as of 2026-12-20. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
 
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
 2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12. The measurement on the labelled charts follows after the beta (D21).
@@ -1806,3 +2023,10 @@ Status as of 2026-12-19. "Adopted" means the recommended default is in force and
 22. **D22 Minimum length for alerts, new message texts.** Decided by the owner after the first day of live alerts (2026-12-16): ranges with fewer than 12 joined bars send no alert, and the messages follow 8.4. The number is an input. This is version 0.9.1.
 23. **D23 Pullback in the messages, no growing edges.** Decided by the owner (2026-12-17): the messages show how much of the impulse the range has given back (8.5). Edges that grow after an excursion are tested and not adopted (12.7). A filter on the pullback is open until 50 to 100 live alerts have a verdict. This is version 0.9.2.
 24. **D24 New display.** Decided by the owner after three days of live use (2026-12-19): labels with tooltips, edge lines for past ranges, a compact view and colours by breakout direction as the defaults, and a POC line per range (10.1, 10.6 to 10.8). A chart with several ranges was too full to read, and dashed and dotted borders needed an explanation. No rule of the engine changes. This is version 0.9.3.
+25. **D25 Content of version 1.0.** Decided by the owner (2026-12-20): version 1.0 has the rules of the trial version that the owner has been using. The targets of 12.7 and the old ceilings of 12.5 are missed, and the owner accepts this as an exception to D2, D12, D20 and D21. The README and the TradingView description name the measured rates, also where they are worse than those of 0.9.3.
+26. **D26 Faster restart, longer wait.** Decided by the owner during the trial: no EXIT phase after a breakout, 5 pending bars instead of 3, cancel at 55% instead of 50%. The reasons are missed ranges right after a breakout, breakouts that came back on the fourth or fifth bar, and a labelled range cancelled at 51%.
+27. **D27 Drawn zone and tap numbers.** Decided by the owner during the trial: the box includes the levels of moves outside with at most 3 closes. Taps are counted at the box, only after the turn, and stand as numbers on the chart. The edges for breakouts and alerts are not affected.
+28. **D28 Returned moves.** Decided by the owner during the trial: the second move outside on one side that comes back moves the edge to the level that two moves have reached. Failed breakouts count.
+29. **D29 Reopening.** Decided by the owner during the trial: a confirmed breakout that comes back within 24 bars, from at most 2 V_r away and with two closes inside, continues the old range.
+30. **D30 Fewer messages by default.** Decided by the owner during the trial and for 1.0: failed breakouts are not sent unless their switch is on. The switch for the first 6 hours of the trading day is off by default, because it suits forex traders who don't want messages at night, not everyone.
+31. **D31 Name.** Decided by the owner (2026-12-20): "Impulse Fair Value Range" on TradingView, short title FVR. "Fair Value Range" alone is close to names of other scripts.
