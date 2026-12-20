@@ -152,17 +152,17 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 
 ## Known limits
 
-The rules were checked on 18 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 15 of them the range ends with a breakout. The indicator ran with its defaults.
+The rules were checked on 26 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 20 of them the range ends with a breakout. 18 charts were known while the rules were made. The other 8 were marked after the rules of version 1.0.0 were final, so they show how the rules do on charts they were not fitted to. The indicator ran with its defaults.
 
-| Measured | Version 0.9.3 | Version 1.0.0 | Goal |
+| Measured with version 1.0.0 | 18 charts known during development | 8 new charts | Goal |
 |---|---|---|---|
-| Ranges found, starting within two bars of the marked start | 14 of 18 (78%) | 14 of 18 (78%) | at least 80% |
-| Breakouts signalled on the marked bar or the bar after | 8 of 15 (53%) | 7 of 15 (47%) | at least 80% |
-| Extra alerts around the marked range | 1.3 per chart | 2.1 per chart | at most 1 |
+| Ranges found, starting within two bars of the marked start | 14 of 18 (78%) | 4 of 8 (50%) | at least 80% |
+| Breakouts signalled on the marked bar or the bar after | 7 of 15 (47%) | 3 of 5 (60%) | at least 80% |
+| Extra alerts around the marked range | 2.1 per chart | 2.8 per chart | at most 1 |
 
-On these charts, version 1.0.0 is not better than 0.9.3, and it sends more alerts. Its new rules come from daily use: they draw ranges closer to how a person would draw them, continue a range that isn't over, and find the next range sooner. The table doesn't measure that.
+On these charts, version 1.0.0 is not better than 0.9.3. Version 0.9.3 found as many ranges and one breakout more, and it sent fewer extra alerts: 1.3 and 2.6 per chart. The new rules of 1.0.0 come from daily use: they draw ranges closer to how a person would draw them, continue a range that isn't over, and find the next range sooner. The table doesn't measure that.
 
-- **Small sample:** 18 charts are few, and most of them were also used to improve the rules. Expect weaker results on other charts. The charts and results are listed in [tests/cases/calibration.md](tests/cases/calibration.md).
+- **Small sample:** 26 charts are few, and the 5 breakouts on the new charts are too few for a reliable share. Expect results like those on the new charts rather than on the known ones. Two more rules that found 10 of the 15 breakouts on the 18 known charts found no breakout more on the new ones, so they were left out. The charts and results are listed in [tests/cases/calibration.md](tests/cases/calibration.md).
 - **12-bar rule:** the minimum length for alerts comes from one day of live alerts on 13 markets. It kept all 8 alerts of the ranges judged as good and 2 of the 17 alerts of the others. One day is little evidence. The verdicts are listed in [tests/cases/live-2026-12-16.md](tests/cases/live-2026-12-16.md).
 - **Missed breakouts:** the typical reasons are a range that is found a few bars late or not at all, a Core that is narrower than the range you would draw by hand, and a breakout bar that is too weak. If the Core is too narrow for you, try the boundaries Taps or Full.
 - **Failed breakouts:** on 24 other charts (15 minutes, 21 currency pairs and 3 stock indices, about 477,000 bars), 1,801 of 5,311 breakouts with an alert closed back inside the range within five bars. That is 34%, about one in three. Version 0.9.3 had 3,528 such breakouts and 23% failures on the same charts, but it waited only three bars. Within three bars the share is almost the same in both versions, 24% and 23% (all ranges). Version 1.0 finds more ranges and sends more messages: about 2.1 new-range and breakout alerts per chart and day, after 1.5.

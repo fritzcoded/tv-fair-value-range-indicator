@@ -1,9 +1,10 @@
 # Calibration cases
 
-These are the labelled ranges behind the calibration of §12.7 in the [concept](../../docs/concept.md). The project owner confirmed each label on a review page. 18 of 38 proposed cases were confirmed; most of the others were rejected because the impulse is too weak.
+These are the labelled ranges behind the calibration of §12.7 in the [concept](../../docs/concept.md). The project owner confirmed each label on a review page. 26 of 58 proposed cases were confirmed; 29 of the 32 others were rejected because the impulse is too weak.
 
 - **No market data in this file.** Only symbols, bar times and labels. All times are bar open times in UTC; daily cases show the date of the bar's open in UTC.
-- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20). Only round 3 was labelled after the last rule was fixed.
+- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20), and all 18 cases of rounds 1 to 3 were known when the rules of version 1.0 were chosen. Round 4 was picked by a script and labelled after version 1.0.0 was released, to test two more rules (§12.7, D32). No rule of 1.0 was fitted to it.
+- **Sessions:** the stock charts include extended trading hours, as the bar times of cases 9 and 23 show.
 - **Not covered yet:** sideways stretches without a range. They follow after version 1.0 (D25).
 
 ## Labels
@@ -28,10 +29,42 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 | 16 | 3 | BINANCE:ETHUSDT | 1D | 2026-01-29 to 2026-02-03 | 2026-02-05 to 2026-04-16 | none |
 | 17 | 3 | OANDA:GBPUSD | 5m | 2026-12-14 14:25 to 14:50 | 2026-12-14 14:55 to 16:50 | 2026-12-14 16:55, down |
 | 18 | 3 | BINANCE:ETHUSDT | 1H | 2026-11-30 21:00 to 2026-12-01 02:00 | 2026-12-01 04:00 to 15:00 | 2026-12-01 16:00, down |
+| 19 | 4 | BINANCE:LINKUSDT | 4H | 2025-12-02 08:00 to 2025-12-03 00:00 | 2025-12-03 08:00 to 2025-12-08 08:00 | none |
+| 20 | 4 | CBOT:ZC1! | 5m | 2026-12-17 09:10 to 09:40 | 2026-12-17 09:45 to 12:20 | 2026-12-17 12:25, down |
+| 21 | 4 | OANDA:HK33HKD | 15m | 2026-09-25 18:00 to 2026-09-28 01:30 | 2026-09-28 01:45 to 18:45 | 2026-09-29 01:15, down |
+| 22 | 4 | OANDA:GBPAUD | 4H | 2024-06-07 05:00 to 2024-06-09 21:00 | 2024-06-10 01:00 to 2024-06-12 05:00 | 2024-06-12 09:00, down |
+| 23 | 4 | NYSE:KO | 1H | 2025-10-21 10:00 to 13:00 | 2025-10-21 14:00 to 2025-10-23 12:00 | 2025-10-23 13:00, down |
+| 24 | 4 | BINANCE:ADAUSDT | 15m | 2026-11-05 14:00 to 15:00 | 2026-11-05 15:15 to 2026-11-06 04:00 | none |
+| 25 | 4 | OANDA:ESPIXEUR | 5m | 2026-11-09 08:00 to 08:25 | 2026-11-09 08:30 to 12:20 | none |
+| 26 | 4 | OANDA:EURCAD | 1H | 2026-09-02 10:00 to 14:00 | 2026-09-02 15:00 to 2026-09-04 11:00 | 2026-09-04 12:00, up |
 
-In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown.
+In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown. In case 20 the owner moved the proposed impulse. In case 22 the owner noted that the range is very short. In case 21 the market pauses between the range's last bar and the breakout bar.
 
-## Results of version 1.0.0
+## Results of version 1.0.0, round 4
+
+Default inputs, measured in TradingView on 2026-12-20 on the full chart history, with the same tool and the same definitions as rounds 1 to 3 below. Version 0.9.3 sends alerts for failed breakouts by default, version 1.0.0 doesn't. The last column of numbers shows 1.0.0 with that switch on.
+
+| # | Chart | Range found | Breakout found | Extra alerts, 0.9.3 | Extra alerts, 1.0.0 | 1.0.0 with failed breakouts | Note |
+|---|---|---|---|---|---|---|---|
+| 19 | BINANCE:LINKUSDT 4H | yes | - | 0 | 3 | 4 | the extra alerts of 1.0.0 belong to older ranges; the impulse itself breaks out of one of them |
+| 20 | CBOT:ZC1! 5m | no | no | 0 | 0 | 0 | no range forms after the impulse |
+| 21 | OANDA:HK33HKD 15m | yes | yes | 2 | 1 | 2 | a breakout upwards fails 11 bars before the labelled one |
+| 22 | OANDA:GBPAUD 4H | yes | yes | 1 | 2 | 2 |  |
+| 23 | NYSE:KO 1H | yes | yes | 5 | 4 | 5 | a breakout upwards fails 14 bars before the labelled one |
+| 24 | BINANCE:ADAUSDT 15m | no | - | 3 | 2 | 3 | the range starts 11 bars late |
+| 25 | OANDA:ESPIXEUR 5m | no | - | 3 | 3 | 3 | a range starts 5 bars late and ends quietly within the labelled range; the next one starts 34 bars late |
+| 26 | OANDA:EURCAD 1H | no | no | 7 | 7 | 9 | the range starts 5 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
+
+| Total | 0.9.3 | 1.0.0 | Target |
+|---|---|---|---|
+| Ranges found | 4 of 8 (50%) | 4 of 8 (50%) | at least 80% |
+| Breakouts found | 3 of 5 (60%) | 3 of 5 (60%) | at least 80% |
+| Extra alerts per case | 2.6 (21 in total) | 2.8 (22 in total; 28 with failed breakouts) | at most 1 |
+
+- **All 26 cases:** version 1.0.0 finds 18 of 26 ranges (69%) and 10 of 20 breakouts (50%), with 2.3 extra alerts per case (59 in total; 73 with failed breakouts). Version 0.9.3 finds 18 of 26 and 11 of 20, with 1.7 extra alerts per case (44 in total).
+- **Two rules tested on this round** (§12.7, D32): an earlier range start and a three-bar breakout. They found 10 of the 15 breakouts of rounds 1 to 3, but on this round they found no breakout more and added three extra alerts in case 19. Neither was adopted.
+
+## Results of version 1.0.0, rounds 1 to 3
 
 Default inputs, measured in TradingView on 2026-12-20 on the full chart history, with a copy of the script that lists its alerts and events. The definitions are the same as for 0.9.1 below. As a control, version 0.9.3 was measured with the same tool: it finds 14 ranges and 8 breakouts with 23 extra alerts, one alert more than published for 0.9.1 (case 5).
 
