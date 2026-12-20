@@ -4,7 +4,7 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 
 - **No market data in this file.** Only symbols, bar times and labels. All times are bar open times in UTC; daily cases show the date of the bar's open in UTC.
 - **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20). Only round 3 was labelled after the last rule was fixed.
-- **Not covered yet:** sideways stretches without a range. They follow before version 1.0 (D21).
+- **Not covered yet:** sideways stretches without a range. They follow after version 1.0 (D25).
 
 ## Labels
 
@@ -30,6 +30,39 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 | 18 | 3 | BINANCE:ETHUSDT | 1H | 2026-11-30 21:00 to 2026-12-01 02:00 | 2026-12-01 04:00 to 15:00 | 2026-12-01 16:00, down |
 
 In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown.
+
+## Results of version 1.0.0
+
+Default inputs, measured in TradingView on 2026-12-20 on the full chart history, with a copy of the script that lists its alerts and events. The definitions are the same as for 0.9.1 below. As a control, version 0.9.3 was measured with the same tool: it finds 14 ranges and 8 breakouts with 23 extra alerts, one alert more than published for 0.9.1 (case 5).
+
+By default version 1.0.0 sends no alerts for failed breakouts. The last column of numbers shows the extra alerts with that switch on, which is the fair comparison with 0.9.3.
+
+| # | Chart | Range found | Breakout found | Extra alerts, 0.9.3 | Extra alerts, 1.0.0 | 1.0.0 with failed breakouts | Note |
+|---|---|---|---|---|---|---|---|
+| 1 | OANDA:EURUSD 1H | yes | yes | 2 | 1 | 2 |  |
+| 2 | OANDA:USDJPY 15m | no | no | 0 | 4 | 6 | an older range continues there; the breakout alert on the labelled bar belongs to that range |
+| 3 | OANDA:XAUUSD 15m | no | no | 2 | 2 | 2 | the range starts 4 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
+| 4 | NYMEX:CL1! 1D | yes | no | 0 | 0 | 0 | the breakout bar is too weak; the range goes on |
+| 5 | BINANCE:BTCUSDT 4H | yes | no | 2 | 2 | 2 | the labelled range is wider than the Core; the range ends quietly two bars before the label |
+| 6 | BINANCE:ETHUSDT 5m | no | - | 2 | 2 | 2 | no range forms after the impulse |
+| 7 | OANDA:AUDUSD 5m | yes | yes | 2 | 3 | 3 |  |
+| 8 | COMEX:SI1! 1H | no | no | 3 | 3 | 3 | the range starts 3 bars late, so the case counts as missed; the breakout alert comes on the labelled bar |
+| 9 | NASDAQ:MSFT 4H | yes | yes | 0 | 1 | 1 |  |
+| 10 | CME_MINI:ES1! 15m | yes | yes | 0 | 1 | 2 |  |
+| 11 | BINANCE:BTCUSDT 1D | yes | no | 3 | 4 | 5 | the labelled range is wider than the Core; a first breakout fails, the second comes 3 bars too early |
+| 12 | NASDAQ:NVDA 5m | yes | no | 2 | 1 | 1 | found since the cancel limit is 55%; the range ends quietly 5 bars after the label |
+| 13 | CME_MINI:NQ1! 1H | yes | yes | 0 | 0 | 0 |  |
+| 14 | OANDA:EURJPY 4H | yes | yes | 0 | 1 | 1 |  |
+| 15 | OANDA:GBPUSD 1H | yes | - | 2 | 4 | 6 |  |
+| 16 | BINANCE:ETHUSDT 1D | yes | - | 2 | 2 | 3 |  |
+| 17 | OANDA:GBPUSD 5m | yes | yes | 0 | 3 | 3 |  |
+| 18 | BINANCE:ETHUSDT 1H | yes | no | 1 | 3 | 3 | the breakout alert comes 6 bars late |
+
+| Total | 0.9.3 | 1.0.0 | Target |
+|---|---|---|---|
+| Ranges found | 14 of 18 (78%) | 14 of 18 (78%) | at least 80% |
+| Breakouts found | 8 of 15 (53%) | 7 of 15 (47%) | at least 80% |
+| Extra alerts per case | 1.3 (23 in total) | 2.1 (37 in total; 45 with failed breakouts) | at most 1 |
 
 ## Results of version 0.9.1
 
