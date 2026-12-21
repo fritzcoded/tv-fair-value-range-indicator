@@ -2,7 +2,7 @@
 
 A free, open-source TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** version 1.0.0. The indicator misses some ranges and many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** version 1.1.0, with the rules of 1.0.0. The indicator misses some ranges and many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms or breaks out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -32,6 +32,8 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 One TradingView alert with the condition "Any alert() function call" covers every alert type. Alerts are sent when the bar closes.
 
 By default you get two kinds of alerts: new ranges and breakouts. The others can be switched on.
+
+**Alert format:** the input "Alert format" chooses the message. Text, the default, sends the messages described here. JSON sends one machine-readable document per alert, for a webhook: in TradingView's alert settings, set "Alert format" to JSON and send the alert to your own address with the webhook option. The document holds every event of a range, including the ones the text format leaves out; each event says in "alert" whether the text format would send it. The fields are described in [docs/concept.md](docs/concept.md) §8.7.
 
 **Only ranges with at least 12 bars send alerts.** Shorter ranges are still drawn, with their markers. You can change the number with the input "Minimum range bars for alerts".
 
@@ -126,6 +128,7 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 | Ranges kept per timeframe | 10 | How many past ranges stay on the chart (up to 30). When there are more, consumed ranges are removed first, then tested ones, then untested ones, the oldest first in each group. |
 | Relevance horizon (bars) | 500 | A past range disappears after this many bars of its own timeframe without price trading in it. |
 | Alert: range forming / breakout | on / on | Which alerts are sent. Failed breakouts have their own switch. |
+| Alert format | Text | Text: the messages described under Alerts. JSON: one machine-readable document per alert, for a webhook. |
 | Alert: failed breakout | off | Also sends an alert when a breakout fails. Needs "Alert: breakout". |
 | Breakout alerts: not in the first 6 hours | off | Sends no breakout and failed-breakout alerts in the first 6 hours of the trading day, counted from 17:00 New York time. |
 | Alert: price in former range | off | Sends an alert when price first closes inside a past range that it had not come back to since the range ended. |
