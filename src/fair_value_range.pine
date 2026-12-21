@@ -5,7 +5,7 @@
 // Impulse Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 1.0.0. The README lists the known limits.
+// Version: 1.1.0: the alerts can also be sent as JSON (concept D9). The README lists the known limits.
 indicator("Impulse Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 300)
 
 // ==== ENGINE BEGIN ====
@@ -1859,10 +1859,14 @@ bool   iPoc       = input.bool(true, "Show POC", group = GRP_SHOW, tooltip = "Dr
 bool   iZone      = input.bool(true, "Enlarged zone", group = GRP_SHOW, tooltip = "Draws a range with the levels of short moves outside it: when price closes beyond an edge for at most 3 bars and comes back without a breakout, the box grows to the furthest of these closes. Breakouts are still measured at the inner edges, shown as a dotted outline. Taps are always counted at the enlarged zone, also when it is not drawn.")
 bool   iAlertFail = input.bool(false, "Alert: failed breakout", group = GRP_ALERTS, tooltip = "Also sends an alert when a breakout fails because the close returns inside the range within 5 bars. Needs \"Alert: breakout\".")
 bool   iSkipEarly = input.bool(false, "Breakout alerts: not in the first 6 hours", group = GRP_ALERTS, tooltip = "Sends no breakout and failed-breakout alerts in the first 6 hours of the trading day, counted from 17:00 New York. Markers and drawings stay. On charts up to 1 hour.", display = display.none)
+// Declared last, like the inputs above: a study keeps its saved inputs by position.
+string iFormat    = input.string("Text", "Alert format", options = ["Text", "JSON"], group = GRP_ALERTS, tooltip = "Text: the readable messages, chosen by the switches of this group. JSON: one machine-readable message per alert, for a webhook. It holds every event of a range, with the range's edges, unit, bars, taps, day form and the nearest range ahead of a breakout. In JSON the switches and limits of this group hold no event back: each event says in \"alert\" whether the text format would send it, and carries that text.")
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
 int startTime = iUseStart ? iStart : 0
+// The alert format. In JSON every alert is one JSON document (concept D9).
+bool jsonOn = iFormat == "JSON"
 // The compact view (concept §10.7).
 bool compact = iView == "Compact"
 // Colours by the way a range ended (concept §10.7).
@@ -2929,6 +2933,14 @@ if dayTrack and (dayNew or na(dayStart))
 int dayStartPrev = dayStart[1]
 bool boEarly = iSkipEarly and dayTrack and not na(dayStart) and time_close - dayStart < FVR_DAY_EARLY
 bool boEarlyPrev = iSkipEarly and dayTrack and not na(dayStartPrev) and tClosePrev - dayStartPrev < FVR_DAY_EARLY
+// The close of the chart bar before, and the day form of the JSON alerts (concept D9).
+float closePrev = close[1]
+int FVR_DAY_BINS = 30
+var array<float> dayHis = array.new<float>()
+var array<float> dayLos = array.new<float>()
+var float dayOpen = na
+var int dayFirst = na
+var string dayTextOld = ""
 
 // ---- Alerts (concept §8) ----
 // @function Formats a price with the symbol's tick precision.
@@ -2949,7 +2961,7 @@ fvrEdges(float b, float t) =>
 // @param b The second block; may be empty.
 // @returns The joined text.
 fvrJoin(string a, string b) =>
-    a == "" ? b : b == "" ? a : a + "\n" + b
+    a == "" ? b : b == "" ? a : a + (jsonOn ? "," : "\n") + b
 
 // @function Formats a time span for alert messages, such as "45 minutes", "17 hours" or "3 days" (concept §8.4).
 // @param ms The span in milliseconds.
@@ -3000,11 +3012,242 @@ fvrPullStep(Slot s, Snap sn) =>
             outX := na
     [x, o, outer, outN, outX]
 
-// @function Builds the alert messages of one slot bar (concept §8.2, §8.4), one per line. Ranges with fewer than
-// iAlertBars joined bars send none.
+// @function The market profile form of a day: 30 equal price bins over the day's range, each bar counted in
+// every bin its high-low span touches, and the value area of 70% of all counts, grown from the fullest bin by the
+// fuller neighbour bin.
+// @param his The highs of the day's bars. It is only read.
+// @param los The lows of the day's bars. It is only read.
+// @param o The open of the day's first bar.
+// @param c The last close.
+// @returns "P" if the value area leaves at least 40% of the range below it and at most 20% above, "b" for the mirror
+// image, otherwise "up" or "down" if the day has moved at least 60% of its range, else "bal".
+fvrDayForm(array<float> his, array<float> los, float o, float c) =>
+    string form = "bal"
+    float lo = array.min(los)
+    float rng = array.max(his) - lo
+    if rng > 0
+        array<int> cnt = array.new<int>(FVR_DAY_BINS, 0)
+        for i = 0 to array.size(his) - 1
+            int i0 = math.min(FVR_DAY_BINS - 1, int((array.get(los, i) - lo) / rng * FVR_DAY_BINS))
+            int i1 = math.min(FVR_DAY_BINS - 1, int((array.get(his, i) - lo) / rng * FVR_DAY_BINS))
+            for j = i0 to i1
+                array.set(cnt, j, array.get(cnt, j) + 1)
+        // The fullest bin; of several, the one nearest to the middle.
+        float mid = (FVR_DAY_BINS - 1) / 2.0
+        int poc = 0
+        for i = 1 to FVR_DAY_BINS - 1
+            if array.get(cnt, i) > array.get(cnt, poc) or (array.get(cnt, i) == array.get(cnt, poc) and math.abs(i - mid) < math.abs(poc - mid))
+                poc := i
+        int total = array.sum(cnt)
+        int vaLo = poc
+        int vaHi = poc
+        int got = array.get(cnt, poc)
+        while got < 0.7 * total
+            int up = vaHi + 1 < FVR_DAY_BINS ? array.get(cnt, vaHi + 1) : -1
+            int dn = vaLo - 1 >= 0 ? array.get(cnt, vaLo - 1) : -1
+            if up < 0 and dn < 0
+                break
+            if up >= dn
+                vaHi += 1
+                got += up
+            else
+                vaLo -= 1
+                got += dn
+        float below = vaLo / float(FVR_DAY_BINS)
+        float above = (FVR_DAY_BINS - 1 - vaHi) / float(FVR_DAY_BINS)
+        float move = c - o
+        form := below >= 0.40 and above <= 0.20 ? "P" : above >= 0.40 and below <= 0.20 ? "b" : math.abs(move) >= 0.60 * rng ? (move > 0 ? "up" : "down") : "bal"
+    form
+
+// @function The form of a trading day as text.
+// @param his The highs of the day's bars. It is only read.
+// @param los The lows of the day's bars. It is only read.
+// @param o The open of the day's first bar.
+// @param c The last close.
+// @param age The time from the open of the day's first bar to the close of its last bar, in ms.
+// @returns "first 6 hours" while the day is younger than that, otherwise "balanced", "P", "b", "trend up" or
+// "trend down".
+fvrDayName(array<float> his, array<float> los, float o, float c, int age) =>
+    string txt = "first 6 hours"
+    if age >= FVR_DAY_EARLY
+        string form = fvrDayForm(his, los, o, c)
+        txt := form == "P" ? "P" : form == "b" ? "b" : form == "up" ? "trend up" : form == "down" ? "trend down" : "balanced"
+    txt
+
+
+// @function The form of the trading day as text, up to the current chart bar or up to the chart bar before.
+// @param before Whether the text describes the day up to the chart bar before; used for a requested timeframe, whose
+// bar closed with that chart bar.
+// @returns "balanced", "P", "b", "trend up" or "trend down"; "first 6 hours" while the day is younger than that; an
+// empty string if the day form is off, the chart's timeframe is above 1 hour, or there is no bar before.
+fvrDayText(bool before) =>
+    string txt = ""
+    int n = array.size(dayHis)
+    if dayTrack and n > 0
+        if not before
+            txt := fvrDayName(dayHis, dayLos, dayOpen, close, time_close - dayFirst)
+        else if n == 1
+            // The current bar opens a new day: the bar before closed the day before.
+            txt := dayTextOld
+        else
+            txt := fvrDayName(array.slice(dayHis, 0, n - 1), array.slice(dayLos, 0, n - 1), dayOpen, closePrev, tClosePrev - dayFirst)
+    txt
+
+
+// The current bar is part of the day in every execution; unconfirmed executions are rolled back.
+if dayTrack
+    if dayNew or na(dayFirst)
+        // The day that ends here, as it stood at its last bar.
+        dayTextOld := ""
+        if array.size(dayHis) > 0
+            dayTextOld := fvrDayName(dayHis, dayLos, dayOpen, closePrev, tClosePrev - dayFirst)
+        array.clear(dayHis)
+        array.clear(dayLos)
+        dayOpen := open
+        dayFirst := time
+    array.push(dayHis, high)
+    array.push(dayLos, low)
+
+// ---- JSON alert format  ----
+// The schema version of the JSON document, and the name of the rule set that built it.
+int FVR_JSON_SCHEMA = 1
+string FVR_JSON_BUILD = "FVR 1.1.0"
+
+// @function A JSON string: the text in double quotes, with backslashes, double quotes and line breaks
+// escaped.
+// @param txt The text.
+// @returns The JSON string.
+fvrJStr(string txt) =>
+    "\"" + str.replace_all(str.replace_all(str.replace_all(txt, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n") + "\""
+
+// @function A price as a JSON number with the symbol's tick precision.
+// @param p The price; may be na.
+// @returns The number, or null.
+fvrJPrice(float p) =>
+    na(p) ? "null" : fvrPrice(p)
+
+// @function A whole JSON number, for times in ms, counts and percentages.
+// @param x The value; may be na.
+// @returns The number without decimals, or null.
+fvrJInt(float x) =>
+    na(x) ? "null" : str.tostring(x, "0")
+
+// @function A direction as a JSON value.
+// @param d The direction: above 0 up, below 0 down; may be 0 or na.
+// @returns "up" or "down" in double quotes, or null.
+fvrJDir(float d) =>
+    d > 0 ? "\"up\"" : d < 0 ? "\"down\"" : "null"
+
+// @function The fields of a range in a JSON event, each with a leading comma.
+// @param key The range's key: the open time of its first bar.
+// @param rDir The direction of the impulse that built the range.
+// @param n The range's joined bars.
+// @param aB The active bottom edge.
+// @param aT The active top edge.
+// @param cB The Core bottom.
+// @param cT The Core top.
+// @param fB The Full bottom.
+// @param fT The Full top.
+// @param eB The tap envelope bottom.
+// @param eT The tap envelope top.
+// @param vR The range unit V_r.
+// @param tapsT The top tap count.
+// @param tapsB The bottom tap count.
+// @returns The fields "range", "impulse", "bars", "bottom", "top", "core", "full", "envelope" (each a pair of bottom
+// and top), "unit", "taps_top" and "taps_bottom".
+fvrJRange(float key, float rDir, float n, float aB, float aT, float cB, float cT, float fB, float fT, float eB, float eT, float vR, float tapsT, float tapsB) =>
+    ",\"range\":" + fvrJInt(key) + ",\"impulse\":" + fvrJDir(rDir) + ",\"bars\":" + fvrJInt(n) + ",\"bottom\":" + fvrJPrice(aB) + ",\"top\":" + fvrJPrice(aT) + ",\"core\":[" + fvrJPrice(cB) + "," + fvrJPrice(cT) + "],\"full\":[" + fvrJPrice(fB) + "," + fvrJPrice(fT) + "],\"envelope\":[" + fvrJPrice(eB) + "," + fvrJPrice(eT) + "],\"unit\":" + (na(vR) ? "null" : str.tostring(vR)) + ",\"taps_top\":" + fvrJInt(tapsT) + ",\"taps_bottom\":" + fvrJInt(tapsB)
+
+// @function The fields of the slot's current range in a JSON event, each with a leading comma.
+// @param s The slot. It is only read.
+// @param sn The slot bar's fields, with a range.
+// @param pull The range's pullback in percent; may be na.
+// @param impO The origin of the impulse that built the range; may be na.
+// @param impX That impulse's extreme close; may be na.
+// @returns The fields of fvrJRange, then "impulse_from", "impulse_to", "poc" (the range's point of control up to the
+// slot bar before), "mature", "pullback_pct", "overlap_pct" and "overlap_range" (the key of the former range it
+// overlaps most).
+fvrJCurrent(Slot s, Snap sn, int pull, float impO, float impX) =>
+    [poc, w] = fvrPocOf(s, sn.key)
+    fvrJRange(sn.key, sn.rDir, sn.n, fvrPick(bounds, sn.cB, sn.fB, sn.eB), fvrPick(bounds, sn.cT, sn.fT, sn.eT), sn.cB, sn.cT, sn.fB, sn.fT, sn.eB, sn.eT, sn.vR, sn.tapsT, sn.tapsB) + ",\"impulse_from\":" + fvrJPrice(impO) + ",\"impulse_to\":" + fvrJPrice(impX) + ",\"poc\":" + fvrJPrice(poc) + ",\"mature\":" + (sn.tapsT >= iMature and sn.tapsB >= iMature ? "true" : "false") + ",\"pullback_pct\":" + fvrJInt(pull) + ",\"overlap_pct\":" + fvrJInt(math.round(sn.linkOv * 100)) + ",\"overlap_range\":" + fvrJInt(sn.linkKey)
+
+// @function The fields of a range record in a JSON event, each with a leading comma.
+// @param st The state array. It is only read.
+// @param b The record's offset in st.
+// @param oB The record's active bottom edge.
+// @param oT The record's active top edge.
+// @returns The fields of fvrJRange, then "ended" (the time the range ended, null for a range that is still running), "how"
+// (broken, left, dissolved or stale; forming or pending while it runs) and "dir" (the breakout direction, null without one).
+fvrJRecord(array<float> st, int b, float oB, float oT) =>
+    fvrJRange(array.get(st, b + FVR_RC_KEY), array.get(st, b + FVR_RC_RDIR), array.get(st, b + FVR_RC_N), oB, oT, array.get(st, b + FVR_RC_CBOT), array.get(st, b + FVR_RC_CTOP), array.get(st, b + FVR_RC_FBOT), array.get(st, b + FVR_RC_FTOP), array.get(st, b + FVR_RC_EBOT), array.get(st, b + FVR_RC_ETOP), array.get(st, b + FVR_RC_VR), array.get(st, b + FVR_RC_TAPS_T), array.get(st, b + FVR_RC_TAPS_B)) + ",\"ended\":" + (array.get(st, b + FVR_RC_STATUS) <= FVR_ST_PENDING ? "null" : fvrJInt(array.get(st, b + FVR_RC_END))) + ",\"how\":" + fvrJStr(fvrStatusName(int(array.get(st, b + FVR_RC_STATUS)))) + ",\"dir\":" + fvrJDir(array.get(st, b + FVR_RC_BODIR))
+
+// @function The state array a slot committed last.
+// @param os The slot. It is only read.
+// @returns The state array of the slot's last committed slot bar; na if the slot is off or has none.
+fvrLastState(Slot os) =>
+    array<float> st = na
+    if os.mode > 0 and not na(os.last)
+        st := os.last.state
+    st
+
+// @function The nearest range of one timeframe that lies ahead of a breakout, as a JSON object: the nearest
+// range, current or ended and not consumed, whose active edges lie wholly beyond the close in the breakout direction.
+// The breaking slot is searched in the state of its own slot bar, another slot in the state it committed last.
+// @param os The slot whose ranges are searched. It is only read.
+// @param s The slot of the breakout. It is only read.
+// @param sn The slot bar's fields of the breakout.
+// @returns The object: "tf", the fields of fvrJRecord, "state" (untested, tested or accepted; running for a range of another timeframe that has not ended), "poc" and "room" (the
+// distance from the close to the range's near edge in units of the breaking range's V_r); an empty string if no range
+// lies ahead or the slot's state is not there.
+fvrJAhead(Slot os, Slot s, Snap sn) =>
+    string js = ""
+    array<float> st = os.num == s.num ? sn.state : fvrLastState(os)
+    if os.mode > 0 and not na(st)
+        int nRec = int(array.get(st, 11))
+        int best = -1
+        float bestD = na
+        if nRec > 0
+            for i = 0 to nRec - 1
+                int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
+                bool own = os.num == s.num and array.get(st, b + FVR_RC_KEY) == sn.key
+                if not own and array.get(st, b + FVR_RC_REL) != FVR_REL_CONSUMED
+                    [rB, rT] = fvrLedEdges(st, b, bounds)
+                    float dist = sn.boDir > 0 ? rB - sn.c : sn.c - rT
+                    if dist > 0 and (na(bestD) or dist < bestD)
+                        best := b
+                        bestD := dist
+        if best >= 0
+            [oB, oT] = fvrLedEdges(st, best, bounds)
+            [poc, w] = fvrPocOf(os, int(array.get(st, best + FVR_RC_KEY)))
+            js := "{\"tf\":" + fvrJStr(os.label) + fvrJRecord(st, best, oB, oT) + ",\"state\":" + fvrJStr(array.get(st, best + FVR_RC_STATUS) <= FVR_ST_PENDING ? "running" : fvrRelName(int(array.get(st, best + FVR_RC_REL)))) + ",\"poc\":" + fvrJPrice(poc) + ",\"room\":" + (na(sn.vR) ? "null" : str.tostring(math.round(bestD / sn.vR * 10) / 10.0)) + "}"
+    js
+
+// @function One event of a JSON alert.
+// @param kind The event type: new_range, reopened, mature, breakout, failed, confirmed, ended or former_range.
+// @param s The slot. It is only read.
+// @param sn The slot bar's fields.
+// @param body The event's further fields, each with a leading comma.
+// @param sent Whether the text format sends this event with the current alert inputs.
+// @param txt The event's text message; an empty string if it has none.
+// @returns The JSON object: "type", "tf", "tf_sec", "bar" and "bar_close" (the slot bar's open and close time in ms),
+// "close", the further fields, "alert" and "text".
+fvrJEvent(string kind, Slot s, Snap sn, string body, bool sent, string txt) =>
+    "{\"type\":\"" + kind + "\",\"tf\":" + fvrJStr(s.label) + ",\"tf_sec\":" + str.tostring(timeframe.in_seconds(s.tf)) + ",\"bar\":" + fvrJInt(sn.tOpen) + ",\"bar_close\":" + fvrJInt(sn.tClose) + ",\"close\":" + fvrJPrice(sn.c) + body + ",\"alert\":" + (sent ? "true" : "false") + ",\"text\":" + (txt == "" ? "null" : fvrJStr(txt)) + "}"
+
+// @function Wraps the events of one alert in the JSON document.
+// @param events The JSON events, separated by commas.
+// @returns The document: the schema version "fvr", "build", the symbol with its market type, currency, tick and point
+// value, the chart's timeframe, the inputs "bounds", "k", "m" and "min_bars", and "events".
+fvrJWrap(string events) =>
+    "{\"fvr\":" + str.tostring(FVR_JSON_SCHEMA) + ",\"build\":" + fvrJStr(FVR_JSON_BUILD) + ",\"symbol\":" + fvrJStr(syminfo.tickerid) + ",\"ticker\":" + fvrJStr(syminfo.ticker) + ",\"market\":" + fvrJStr(syminfo.type) + ",\"currency\":" + fvrJStr(syminfo.currency) + ",\"tick\":" + str.tostring(syminfo.mintick) + ",\"point_value\":" + str.tostring(syminfo.pointvalue) + ",\"chart\":" + fvrJStr(timeframe.period) + ",\"bounds\":" + fvrJStr(iBounds) + ",\"k\":" + str.tostring(iK) + ",\"m\":" + str.tostring(iM) + ",\"min_bars\":" + str.tostring(iAlertBars) + ",\"events\":[" + events + "]}"
+
+// @function Builds the alert messages of one slot bar (concept §8.2, §8.4). In the text format, ranges with fewer than
+// iAlertBars joined bars send none. In the JSON format  the alert switches and limits hold no event back:
+// every event says in "alert" whether the text format sends it, and a reopened range, a confirmed breakout and a quiet
+// end are events too.
 // @param s The slot. It is only read; its prev fields hold the slot bar before.
 // @param sn The slot bar's fields.
-// @returns The messages, or an empty string.
+// @returns The text messages, one per line, or the JSON events, separated by commas; an empty string without any.
 fvrMessages(Slot s, Snap sn) =>
     string msg = ""
     if not na(sn)
@@ -3024,41 +3267,53 @@ fvrMessages(Slot s, Snap sn) =>
         bool longBefore = sn.key == s.prevKey and s.prevN >= iAlertBars
         // Maturity (concept §1.1) is a chart-side label: at least iMature taps on each side.
         bool matureNow = sn.status != FVR_ST_NONE and sn.tapsT >= iMature and sn.tapsB >= iMature
-        // A reopened range (§4.5) is not announced again.
+        // a range that continues after a breakout that came back (REOPEN) is not announced again.
         bool reopened = fvrHasFlag(sn.ev, FVR_EV_REOPEN)
-        if iAlertForm and sn.status == FVR_ST_FORMING and longNow and not longBefore and not reopened
+        if (iAlertForm or jsonOn) and sn.status == FVR_ST_FORMING and longNow and not longBefore and not reopened
             string txt = head + "NEW RANGE after " + (sn.rDir > 0 ? "an UP" : "a DOWN") + " impulse | " + bars + " | " + fvrEdges(aB, aT) + tapPart + (na(sn.linkKey) ? "" : " | overlaps a former range (" + str.tostring(math.round(sn.linkOv * 100)) + "%)")
-            msg := fvrJoin(msg, txt)
-        if iAlertMat and sn.status == FVR_ST_FORMING and matureNow and longNow and not (s.prevMature and longBefore) and (na(s.matureKey) or sn.key != s.matureKey)
+            msg := fvrJoin(msg, jsonOn ? fvrJEvent("new_range", s, sn, fvrJCurrent(s, sn, pull, impO, impX), iAlertForm, txt) : txt)
+        if jsonOn and reopened
+            msg := fvrJoin(msg, fvrJEvent("reopened", s, sn, fvrJCurrent(s, sn, pull, impO, impX), false, ""))
+        if (iAlertMat or jsonOn) and sn.status == FVR_ST_FORMING and matureNow and longNow and not (s.prevMature and longBefore) and (na(s.matureKey) or sn.key != s.matureKey)
             string txt = head + "RANGE MATURE | " + bars + " | " + fvrEdges(aB, aT) + " | " + tapCounts
-            msg := fvrJoin(msg, txt)
-        // The first 6 hours of the trading day (§8.6); a requested timeframe is judged at the chart bar before.
+            msg := fvrJoin(msg, jsonOn ? fvrJEvent("mature", s, sn, fvrJCurrent(s, sn, pull, impO, impX), iAlertMat, txt) : txt)
+        // the first-6-hours limit and the day form, for a requested timeframe from the chart bar before.
         bool early = s.mode == 2 ? boEarlyPrev : boEarly
         bool boSent = iAlertBo and not early and longNow and (not iBoMature or matureNow)
-        if boSent and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN))
+        if (boSent or jsonOn) and (fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(sn.ev, FVR_EV_BREAKOUT_DOWN))
+            string dayTxt = fvrDayText(s.mode == 2)
             string side = (sn.boDir > 0 ? "UP" : "DOWN") + ", " + (sn.boDir == sn.rDir ? "with" : "against") + " the impulse"
             string kind = sn.boKind == 1 ? "strong bar" : sn.boKind == 3 ? "two bars" : "impulse"
             string txt = head + "BREAKOUT " + side + " | range of " + bars + " | " + fvrEdges(aB, aT) + " | close " + fvrPrice(sn.c) + tapPart + " | " + kind
-            msg := fvrJoin(msg, txt)
+            // JSON: the way to the next range, per timeframe.
+            string ahead = jsonOn ? fvrJoin(fvrJoin(fvrJAhead(s1, s, sn), fvrJAhead(s2, s, sn)), fvrJAhead(s3, s, sn)) : ""
+            msg := fvrJoin(msg, jsonOn ? fvrJEvent("breakout", s, sn, fvrJCurrent(s, sn, pull, impO, impX) + ",\"dir\":" + fvrJDir(sn.boDir) + ",\"kind\":" + fvrJStr(kind) + ",\"day\":" + (dayTxt == "" ? "null" : fvrJStr(dayTxt)) + ",\"ahead\":[" + ahead + "]", boSent, txt) : txt)
         bool failSent = iAlertBo and iAlertFail and not early and longBefore and (not iBoMature or s.prevMature)
-        if failSent and fvrHasFlag(sn.ev, FVR_EV_FAILED)
+        if fvrHasFlag(sn.ev, FVR_EV_FAILED) and (failSent or (jsonOn and sn.key == s.prevKey))
             // The frozen edges, direction and length are the ones of the slot bar before: the failed bar can join and
             // move the edges, and it can break out again.
             string txt = head + "BREAKOUT " + (s.prevBoDir > 0 ? "UP" : "DOWN") + " FAILED, price is back inside | " + fvrEdges(s.prevB, s.prevT) + " | close " + fvrPrice(sn.c)
-            msg := fvrJoin(msg, txt)
+            msg := fvrJoin(msg, jsonOn ? fvrJEvent("failed", s, sn, fvrJCurrent(s, sn, pull, impO, impX) + ",\"dir\":" + fvrJDir(s.prevBoDir) + ",\"before\":[" + fvrJPrice(s.prevB) + "," + fvrJPrice(s.prevT) + "]", failSent, txt) : txt)
+        // JSON only: the two quiet outcomes of a range, which have no text message.
+        if jsonOn and fvrHasFlag(sn.ev, FVR_EV_CONFIRMED)
+            msg := fvrJoin(msg, fvrJEvent("confirmed", s, sn, fvrJCurrent(s, sn, pull, impO, impX) + ",\"dir\":" + fvrJDir(sn.boDir), false, ""))
+        bool left = fvrHasFlag(sn.ev, FVR_EV_LEFT)
+        if jsonOn and (left or fvrHasFlag(sn.ev, FVR_EV_DISSOLVED) or fvrHasFlag(sn.ev, FVR_EV_STALE))
+            // A range that was left names the side on which the close lies.
+            msg := fvrJoin(msg, fvrJEvent("ended", s, sn, fvrJCurrent(s, sn, pull, impO, impX) + ",\"how\":" + fvrJStr(fvrStatusName(sn.status)) + ",\"dir\":" + fvrJDir(left ? (sn.c > aT ? 1 : sn.c < aB ? -1 : 0) : 0), false, ""))
         // Price in former range (§6.1): one line per ended range first entered on this slot bar. The state is exported
         // on every confirmed live bar and on the arrival bar of a requested slot, so it is there whenever the alert can
         // be sent.
-        if iAlertRe and fvrHasFlag(sn.ev, FVR_EV_REENTRY) and not na(sn.state)
+        if (iAlertRe or jsonOn) and fvrHasFlag(sn.ev, FVR_EV_REENTRY) and not na(sn.state)
             int nRec = int(array.get(sn.state, 11))
             for i = 0 to nRec - 1
                 int b = FVR_HEADER_SIZE + i * FVR_RECORD_SIZE
                 bool longRec = array.get(sn.state, b + FVR_RC_N) >= iAlertBars
-                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen and longRec
+                if array.get(sn.state, b + FVR_RC_REENTRY) == sn.tOpen and (longRec or jsonOn)
                     [oB, oT] = fvrLedEdges(sn.state, b, bounds)
                     string oTaps = iShowTaps ? " | taps " + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(sn.state, b + FVR_RC_TAPS_B)) : ""
                     string txt = head + "PRICE IN FORMER RANGE | " + fvrEdges(oB, oT) + " | range of " + str.tostring(array.get(sn.state, b + FVR_RC_N)) + " bars, ended " + fvrSpan(sn.tClose - array.get(sn.state, b + FVR_RC_END)) + " ago | close " + fvrPrice(sn.c) + oTaps
-                    msg := fvrJoin(msg, txt)
+                    msg := fvrJoin(msg, jsonOn ? fvrJEvent("former_range", s, sn, fvrJRecord(sn.state, b, oB, oT), iAlertRe and longRec, txt) : txt)
     msg
 
 // @function Commits a slot bar after its confirmed chart execution (concept §11.8, step 5): lastEvent, the values the
@@ -3114,7 +3369,7 @@ reqMsg := s1.mode == 2 and fresh1 ? fvrJoin(reqMsg, fvrMessages(s1, sn1)) : reqM
 reqMsg := s2.mode == 2 and fresh2 ? fvrJoin(reqMsg, fvrMessages(s2, sn2)) : reqMsg
 reqMsg := s3.mode == 2 and fresh3 ? fvrJoin(reqMsg, fvrMessages(s3, sn3)) : reqMsg
 if reqMsg != ""
-    alert(reqMsg, alert.freq_once_per_bar)
+    alert(jsonOn ? fvrJWrap(reqMsg) : reqMsg, alert.freq_once_per_bar)
 // The native slot's messages go out in the confirmed execution, once per bar close.
 string natMsg = ""
 if barstate.isconfirmed
@@ -3122,7 +3377,7 @@ if barstate.isconfirmed
     natMsg := s2.mode == 1 and fresh2 ? fvrJoin(natMsg, fvrMessages(s2, sn2)) : natMsg
     natMsg := s3.mode == 1 and fresh3 ? fvrJoin(natMsg, fvrMessages(s3, sn3)) : natMsg
     if natMsg != ""
-        alert(natMsg, alert.freq_once_per_bar_close)
+        alert(jsonOn ? fvrJWrap(natMsg) : natMsg, alert.freq_once_per_bar_close)
 
 // ---- Markers (concept §10.2): on confirmed bars only, on the arrival bar for requested slots ----
 int mk1 = barstate.isconfirmed and fresh1 ? sn1.ev : 0
@@ -3415,7 +3670,7 @@ if barstate.isconfirmed
             if vMismatch
                 dbgVMismatches += 1
                 log.error("FVR V mismatch | engine {0} | brute force {1}", fvrPrice(dV), fvrPrice(vBrute))
-        string allMsg = fvrJoin(reqMsg, natMsg)
+        string allMsg = jsonOn and fvrJoin(reqMsg, natMsg) != "" ? fvrJWrap(fvrJoin(reqMsg, natMsg)) : fvrJoin(reqMsg, natMsg)
         if allMsg != ""
             log.info("FVR alert: {0}", allMsg)
             array.push(dbgAlerts, str.format_time(time, "yyyy-MM-dd HH:mm", "UTC") + " | " + str.replace_all(allMsg, "\n", " // "))

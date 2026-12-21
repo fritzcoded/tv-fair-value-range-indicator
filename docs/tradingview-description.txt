@@ -39,6 +39,7 @@ Distances are measured in units of the median true range of the last 100 bars. I
 [*]Alerts: create one alert with the condition "Any alert() function call". It covers new ranges and breakouts. Each message starts with the market, the event and its direction, and says whether the breakout goes with or against the impulse. Alerts for failed breakouts, for ranges with enough taps on both sides and for a return into a past range can be switched on in the settings. Another switch keeps breakout alerts silent in the first 6 hours of the trading day, counted from 17:00 New York. After you change an input, delete the alert and create it again.
 [*]The alert also names the pullback: how much of the impulse the range has given back. At 50% the range has come back half of the way. If price has closed clearly beyond the edge at least three times and then comes back, the most extreme of these closes counts. The number is information only and does not filter alerts.
 [*]Only ranges with at least 12 bars send alerts. Shorter ranges are drawn but stay silent. The number is an input.
+[*]Alert format: Text (the default) or JSON, one machine-readable message per alert, for a webhook. The JSON holds every event, and each event says whether the text format would send it.
 [*]Higher timeframes: switch on Timeframe 2 or 3. They must be higher than the chart's timeframe.
 [*]For fewer and stronger ranges, raise "Impulse size (K)" in small steps.
 [/list]

@@ -746,6 +746,14 @@ With "Breakout alerts: not in the first 6 hours" on, no breakout and no failed-b
 - **Reading:** the effect comes from the first hour, in which the forex market rolls over. Hours 2 to 6 are not worse than the rest of the day. The switch covers 6 hours because the owner wants fewer messages at night (D30).
 - **Caution:** 21 of the 24 charts are currency pairs, 3 are stock indices. Other markets can behave differently.
 
+### 8.7 JSON format (1.1, D9)
+
+With "Alert format" set to JSON, every alert is one JSON document, built for a webhook. Its top-level fields are `fvr` (the schema version, 1), `build`, `symbol`, `ticker`, `market`, `currency`, `tick`, `point_value`, `chart`, `bounds`, `k`, `m`, `min_bars` and `events`. Each event has `type` (`new_range`, `reopened`, `mature`, `breakout`, `failed`, `confirmed`, `ended`, `former_range`), `tf`, `tf_sec`, `bar` and `bar_close` (ms, UTC), `close`, `alert` and `text`, and the range fields of 8.2 (`range`, `impulse`, `bars`, `bottom`, `top`, `core`, `full`, `envelope`, `unit`, `taps_top`, `taps_bottom`, `mature`, `poc`, `pullback_pct`, `overlap_pct`, `overlap_range`). Breakouts add `dir`, `kind`, `day` and `ahead`, the nearest range per timeframe that lies in the breakout direction, with `state`, `poc` and `room`. `failed` adds `before`, `confirmed` and `ended` add `dir` (and `ended` adds `how`).
+
+- `day` is the form of the trading day so far (17:00 to 17:00 New York): `balanced`, `P`, `b`, `trend up`, `trend down` or `first 6 hours`. It is only in the JSON; the text messages do not change.
+- The JSON holds back no event. `alert` says whether the text format would send the event with the current switches and limits, and `text` carries that message.
+- Detection, the alert switches and the limits are the same as in 1.0.
+
 ## 9. Inputs
 
 | Input | Type | Default | Purpose |
@@ -2031,6 +2039,12 @@ Tried in the trial version and left out of 1.0: alerts only on certain days by t
 
 - **Calibration** (12.7, D32): 8 more labelled cases, the first ones labelled after the rules of 1.0 were chosen. Two rules for more breakouts (H4, H5) were tested on them and dropped. No rule changes.
 
+## Changes in 1.1
+
+- The alerts can be sent as JSON (input "Alert format", 8.7, D9). The text alerts are unchanged.
+- The JSON adds the day form, which is reported only in the JSON.
+- No detection rule and no engine code changed (the engine section equals the copies in the harness). Version 1.1 keeps the rules of 1.0 (D25).
+
 ## Decisions
 
 Status as of 2026-12-20. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -2043,7 +2057,7 @@ Status as of 2026-12-20. "Adopted" means the recommended default is in force and
 6. **D6 Relevance horizon and kept ranges.** Adopted: 500 slot bars and 10 per slot.
 7. **D7 Default slots.** Adopted: chart only, with 1H and 4H available as presets.
 8. **D8 Offline model in the repository.** Decided: no. All tests run in Pine, through the harness (12.2) and Bar Replay.
-9. **D9 Alert format.** Adopted: plain text in v1, JSON later.
+9. **D9 Alert format.** Adopted: plain text in 1.0. Decided by the owner (2026-12-21): version 1.1 adds a JSON format as an input, "Alert format" (Text by default), so that a bot can read the alerts (8.7). The text messages stay byte for byte as in 1.0, and no detection rule changes.
 10. **D10 Reference data.** Decided:
     - #30 is confirmed as the expected Core breakout.
     - The bar times are recorded in the reference case file (11.1), and more than 120 bars before #1 are available on the chart.
