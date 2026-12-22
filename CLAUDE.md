@@ -11,7 +11,7 @@ Status: version 1.2.0. Milestones M0 to M9 (§13 of [docs/concept.md](docs/conce
 - **1.0** took over the rules of the owner's trial version: returned moves (§3.8), the drawn zone with tap numbers (§3.7, §3.9, §10.9), reopening (§4.5), 5 pending bars, a 55% cancel limit and no EXIT phase.
 - **1.1** added the JSON alert format (§8.7, D9). Its rules and text alerts are those of 1.0.
 - **1.2** changes three rules, first tried in the trial version: a range can start earlier (§3.10, D33), the drawn zone moves only from the second returned move on (§3.9, D34), and the range after a quiet exit needs an impulse of full strength (§4.4, D35). Round 5 of the labelled cases was the blind test, with criteria fixed in advance (§12.7).
-- **Targets of §12.7:** 1.2 meets the one for ranges (34 of 40), but not those for breakouts (18 of 30) and extra alerts. The README names the measured rates. The suite ceilings of 1.2 (§12.5) still need the owner's decision (D36).
+- **Targets of §12.7:** 1.2 meets the one for ranges (34 of 40), but not those for breakouts (18 of 30) and extra alerts. The README names the measured rates. The suite rates of 1.2 (§12.5) are the ceilings for later rule changes (D36).
 - **Dropped rules:** the three-bar breakout (H5) failed rounds 4 and 5 (D32, D33). Don't propose it again without new evidence.
 - **Next:** more labelled cases from real use, with labelled sideways stretches, and perhaps a rule for weak impulses (§12.7, fifth pass).
 
