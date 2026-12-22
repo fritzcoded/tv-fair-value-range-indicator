@@ -1,9 +1,9 @@
 # Calibration cases
 
-These are the labelled ranges behind the calibration of §12.7 in the [concept](../../docs/concept.md). The project owner confirmed each label on a review page. 26 of 58 proposed cases were confirmed; 29 of the 32 others were rejected because the impulse is too weak.
+These are the labelled ranges behind the calibration of §12.7 in the [concept](../../docs/concept.md). The project owner confirmed each label on a review page. 40 of 83 proposed cases were confirmed; 34 of the 43 others were rejected because the impulse is too weak.
 
 - **No market data in this file.** Only symbols, bar times and labels. All times are bar open times in UTC; daily cases show the date of the bar's open in UTC.
-- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20), and all 18 cases of rounds 1 to 3 were known when the rules of version 1.0 were chosen. Round 4 was picked by a script and labelled after version 1.0.0 was released, to test two more rules (§12.7, D32). No rule of 1.0 was fitted to it.
+- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20), and all 18 cases of rounds 1 to 3 were known when the rules of version 1.0 were chosen. Round 4 was picked by a script and labelled after version 1.0.0 was released, to test two more rules (§12.7, D32). No rule of 1.0 was fitted to it. Round 5 was picked by a script and labelled on 2026-12-22, after the new rules of version 1.2 and the criteria for them were fixed (§12.7, D33 to D35). No value was changed on it.
 - **Sessions:** the stock charts include extended trading hours, as the bar times of cases 9 and 23 show.
 - **Not covered yet:** sideways stretches without a range. They follow after version 1.0 (D25).
 
@@ -37,8 +37,98 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 | 24 | 4 | BINANCE:ADAUSDT | 15m | 2026-11-05 14:00 to 15:00 | 2026-11-05 15:15 to 2026-11-06 04:00 | none |
 | 25 | 4 | OANDA:ESPIXEUR | 5m | 2026-11-09 08:00 to 08:25 | 2026-11-09 08:30 to 12:20 | none |
 | 26 | 4 | OANDA:EURCAD | 1H | 2026-09-02 10:00 to 14:00 | 2026-09-02 15:00 to 2026-09-04 11:00 | 2026-09-04 12:00, up |
+| 27 | 5 | BINANCE:BNBUSDT | 1H | 2026-11-05 12:00 to 15:00 | 2026-11-05 16:00 to 2026-11-08 20:00 | 2026-11-08 21:00, down |
+| 28 | 5 | OANDA:US2000USD | 4H | 2026-04-30 05:00 to 17:00 | 2026-04-30 21:00 to 2026-05-05 09:00 | 2026-05-05 13:00, up |
+| 29 | 5 | ICEUS:KC1! | 5m | 2026-11-12 09:45 to 10:00 | 2026-11-12 10:05 to 11:40 | 2026-11-12 11:45, up |
+| 30 | 5 | OANDA:UK100GBP | 5m | 2026-12-04 10:40 to 11:05 | 2026-12-04 11:10 to 13:15 | 2026-12-04 13:20, up |
+| 31 | 5 | OANDA:JP225USD | 15m | 2026-10-15 14:00 to 15:00 | 2026-10-15 15:15 to 2026-10-16 04:00 | none |
+| 32 | 5 | NASDAQ:AMD | 1H | 2026-05-28 11:00 to 14:00 | 2026-05-28 15:00 to 2026-05-29 23:00 | 2026-06-01 08:00, down |
+| 33 | 5 | NYMEX:PL1! | 4H | 2025-02-14 07:00 to 19:00 | 2025-02-16 23:00 to 2025-02-26 11:00 | none |
+| 34 | 5 | OANDA:USDNOK | 1H | 2026-12-10 13:00 to 15:00 | 2026-12-10 16:00 to 2026-12-11 13:00 | 2026-12-11 14:00, up |
+| 35 | 5 | NYSE:CAT | 4H | 2025-07-22 12:00 to 2025-07-23 12:00 | 2025-07-23 16:00 to 2025-08-07 08:00 | 2025-08-07 12:00, down |
+| 36 | 5 | NASDAQ:AMZN | 5m | 2026-12-15 12:15 to 12:40 | 2026-12-15 12:45 to 15:00 | 2026-12-15 15:05, down |
+| 37 | 5 | BINANCE:XRPUSDT | 1D | 2026-08-19 to 2026-08-23 | 2026-08-24 to 2026-10-17 | none |
+| 38 | 5 | BINANCE:ETCUSDT | 4H | 2025-10-01 04:00 to 20:00 | 2025-10-02 00:00 to 2025-10-06 20:00 | none |
+| 39 | 5 | BINANCE:DOGEUSDT | 1D | 2025-05-08 to 2025-05-10 | 2025-05-11 to 2025-05-29 | 2025-05-30, down |
+| 40 | 5 | ICEUS:SB1! | 15m | 2026-08-19 16:30 to 2026-08-20 08:15 | 2026-08-20 08:30 to 13:15 | 2026-08-20 13:30, up |
 
 In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown. In case 20 the owner moved the proposed impulse. In case 22 the owner noted that the range is very short. In case 21 the market pauses between the range's last bar and the breakout bar.
+
+## Results of version 1.2.0, all rounds
+
+Default inputs, measured in TradingView on 2026-12-22 on the full chart history, with the same tool and the same definitions as rounds 1 to 3 below. 1.0.0 was measured with it too: cases 1 to 26 on 2026-12-20, cases 27 to 40 on 2026-12-22. Version 1.1.0 has the same detection rules as 1.0.0, so its results are the same.
+
+Results that differ from 1.0.0 are bold, with the result of 1.0.0 in brackets. "With failed breakouts" is 1.2.0 with "Alert: failed breakout" on.
+
+| # | Chart | Range found | Breakout found | Extra alerts, 1.0.0 | Extra alerts, 1.2.0 | 1.2.0 with failed breakouts | Note |
+|---|---|---|---|---|---|---|---|
+| 1 | OANDA:EURUSD 1H | yes | yes | 1 | 1 | 2 |  |
+| 2 | OANDA:USDJPY 15m | no | no | 4 | 4 | 6 | an older range continues there; the breakout alert on the labelled bar belongs to that range |
+| 3 | OANDA:XAUUSD 15m | **yes** (no) | **yes** (no) | 2 | 1 | 1 | the range starts 1 bar late (1.0.0: 4 bars) |
+| 4 | NYMEX:CL1! 1D | yes | no | 0 | 0 | 0 | the breakout bar is too weak; the range goes on |
+| 5 | BINANCE:BTCUSDT 4H | yes | no | 2 | 1 | 1 | the labelled range is wider than the Core; the range ends quietly two bars before the label |
+| 6 | BINANCE:ETHUSDT 5m | no | - | 2 | 2 | 2 | no range forms after the impulse |
+| 7 | OANDA:AUDUSD 5m | yes | yes | 3 | 3 | 3 |  |
+| 8 | COMEX:SI1! 1H | **yes** (no) | **yes** (no) | 3 | 2 | 2 | the range starts on the labelled bar (1.0.0: 3 bars late) |
+| 9 | NASDAQ:MSFT 4H | yes | yes | 1 | 2 | 3 |  |
+| 10 | CME_MINI:ES1! 15m | yes | yes | 1 | 1 | 2 |  |
+| 11 | BINANCE:BTCUSDT 1D | yes | no | 4 | 4 | 5 | the labelled range is wider than the Core; a first breakout fails, the second comes 3 bars too early |
+| 12 | NASDAQ:NVDA 5m | yes | no | 1 | 1 | 1 | the range ends quietly 5 bars after the label |
+| 13 | CME_MINI:NQ1! 1H | yes | yes | 0 | 0 | 0 |  |
+| 14 | OANDA:EURJPY 4H | yes | yes | 1 | 1 | 1 |  |
+| 15 | OANDA:GBPUSD 1H | yes | - | 4 | 4 | 6 |  |
+| 16 | BINANCE:ETHUSDT 1D | yes | - | 2 | 2 | 3 |  |
+| 17 | OANDA:GBPUSD 5m | **no** (yes) | **no** (yes) | 3 | 5 | 5 | lost: the range now starts 3 bars early, so the case counts as missed; the breakout alert comes on the labelled bar |
+| 18 | BINANCE:ETHUSDT 1H | yes | no | 3 | 3 | 3 | the breakout alert comes 6 bars late |
+| 19 | BINANCE:LINKUSDT 4H | yes | - | 3 | 3 | 4 |  |
+| 20 | CBOT:ZC1! 5m | no | no | 0 | 0 | 0 | no range forms after the impulse |
+| 21 | OANDA:HK33HKD 15m | yes | yes | 1 | 1 | 2 |  |
+| 22 | OANDA:GBPAUD 4H | yes | yes | 2 | 2 | 2 |  |
+| 23 | NYSE:KO 1H | yes | yes | 4 | 4 | 5 |  |
+| 24 | BINANCE:ADAUSDT 15m | **yes** (no) | - | 2 | 1 | 2 | the range starts at most two bars from the label (1.0.0: 11 bars late) |
+| 25 | OANDA:ESPIXEUR 5m | no | - | 3 | 3 | 3 | a range starts 5 bars late and ends quietly within the labelled range; the next one starts 24 bars late |
+| 26 | OANDA:EURCAD 1H | **yes** (no) | **yes** (no) | 7 | 5 | 7 | the range starts 1 bar late (1.0.0: 5 bars) |
+| 27 | BINANCE:BNBUSDT 1H | no | no | 3 | 3 | 5 | an older range continues there until 57 bars into the labelled one; the next range starts 78 bars late |
+| 28 | OANDA:US2000USD 4H | yes | no | 2 | 2 | 2 | the breakout alert comes 4 bars late |
+| 29 | ICEUS:KC1! 5m | yes | yes | 0 | 0 | 0 |  |
+| 30 | OANDA:UK100GBP 5m | yes | yes | 2 | 2 | 2 |  |
+| 31 | OANDA:JP225USD 15m | yes | - | 1 | 1 | 1 |  |
+| 32 | NASDAQ:AMD 1H | yes | yes | 3 | 3 | 3 |  |
+| 33 | NYMEX:PL1! 4H | **yes** (no) | - | 4 | 5 | 5 | the range starts at most two bars from the label (1.0.0: 4 bars late) |
+| 34 | OANDA:USDNOK 1H | yes | yes | 1 | 1 | 1 |  |
+| 35 | NYSE:CAT 4H | **yes** (no) | **yes** (no) | 5 | 4 | 5 | the range starts 2 bars late (1.0.0: 12 bars); a first breakout upwards fails |
+| 36 | NASDAQ:AMZN 5m | **yes** (no) | no | 1 | 3 | 4 | the range starts 1 bar early (1.0.0: 9 bars late); a first breakout fails, the second comes 7 bars too early |
+| 37 | BINANCE:XRPUSDT 1D | yes | - | 6 | 6 | 7 |  |
+| 38 | BINANCE:ETCUSDT 4H | yes | - | 4 | 4 | 6 |  |
+| 39 | BINANCE:DOGEUSDT 1D | yes | yes | 1 | 1 | 1 |  |
+| 40 | ICEUS:SB1! 15m | yes | no | 1 | 1 | 1 | the range ends quietly 5 bars before the label |
+
+Round 5 is the only blind test of version 1.2.0:
+
+| Total | 1.0.0, round 5 | 1.2.0, round 5 | Target |
+|---|---|---|---|
+| Ranges found | 10 of 14 (71%) | 13 of 14 (93%) | at least 80% |
+| Breakouts found | 5 of 10 (50%) | 6 of 10 (60%) | at least 80% |
+| Extra alerts per case | 2.4 (34 in total; 39 with failed breakouts) | 2.6 (36 in total; 43 with failed breakouts) | at most 1 |
+
+Rounds 1 to 4 were known when the earlier start was found:
+
+| Total | 1.0.0, rounds 1 to 4 | 1.2.0, rounds 1 to 4 | Target |
+|---|---|---|---|
+| Ranges found | 18 of 26 (69%) | 21 of 26 (81%) | at least 80% |
+| Breakouts found | 10 of 20 (50%) | 12 of 20 (60%) | at least 80% |
+| Extra alerts per case | 2.3 (59 in total; 73 with failed breakouts) | 2.2 (56 in total; 71 with failed breakouts) | at most 1 |
+
+All 40 cases:
+
+| Total | 1.0.0 | 1.2.0 | Target |
+|---|---|---|---|
+| Ranges found | 28 of 40 (70%) | 34 of 40 (85%) | at least 80% |
+| Breakouts found | 15 of 30 (50%) | 18 of 30 (60%) | at least 80% |
+| Extra alerts per case | 2.3 (93 in total; 112 with failed breakouts) | 2.3 (92 in total; 114 with failed breakouts) | at most 1 |
+
+- **What changed:** the earlier start finds seven more ranges (cases 3, 8, 24, 26, 33, 35 and 36) and four more breakouts (cases 3, 8, 26 and 35). It loses the range and the breakout of case 17.
+- **A rule that failed again** (§12.7): the three-bar breakout, now on top of the earlier start. On round 5 it loses the breakout of case 32 and finds none.
 
 ## Results of version 1.0.0, round 4
 

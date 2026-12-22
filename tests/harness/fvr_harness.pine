@@ -5,7 +5,7 @@
 // FVR test harness, cases (concept §12.2).
 // Feeds the reference case of §12.6 (Core, Full and Taps mode) and the synthetic cases of §12.5 one after the other onto
 // chart bars, with a reset at each case start, and compares the engine's output with the expected values.
-// The chart is only a clock: any symbol and timeframe will do, with at least "First chart bar" + 2562 bars.
+// The chart is only a clock: any symbol and timeframe will do, with at least "First chart bar" + 2758 bars.
 // The engine section below is a verbatim copy of src/fair_value_range.pine. Never edit it here.
 // Results: the table at the top right, plus Pine Logs for every failed check.
 indicator("FVR harness, cases", shorttitle = "FVR-HC", overlay = false)
@@ -22,6 +22,11 @@ float FVR_TAU             = 0.25    // buffer in units of V or V_r (§1.2)
 float FVR_RESTART         = 0.75    // a close this many V beyond X restarts a candidate (§3.2)
 int   FVR_IMPULSE_WINDOW  = 8       // longest impulse window in bars (§2.1)
 float FVR_IMPULSE_EFF     = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
+int   FVR_LEG_WINDOW      = 24      // longest move measured for the strength after a quiet exit, in bars (§4.4)
+float FVR_LEG_MIN         = 1.0     // a range after a quiet exit needs at least this strength (§4.4)
+int   FVR_BACK_GAP        = 3       // bars in a row outside the zone that the earlier start skips (§3.10)
+int   FVR_BACK_BARS       = 150     // the earlier start looks back at most this many bars (§3.10)
+int   FVR_BK_SIZE         = 6       // floats per bar in the bar store: open time, open, high, low, close, TR
 float FVR_CANCEL          = 0.55    // retracement share that cancels an impulse or candidate (§3.2)
 float FVR_FORM_EFF        = 0.5     // highest candidate efficiency that can form (§3.2)
 int   FVR_MIN_CROSS       = 2       // midline crossings needed to form (§3.2)
@@ -42,7 +47,7 @@ int   FVR_MAX_AGE         = 600     // ... or 600 slot bars (§3.2)
 float FVR_TAP_BAND        = 0.25    // tap band: the outer quarter of the tap envelope (§3.7)
 float FVR_OV_MIN          = 0.3     // overlap share that links a forming range to an ended one (§6.2)
 int   FVR_MAX_LINKS       = 2       // links per range (§6.2)
-int   FVR_ZONE_BARS       = 3       // a move outside with at most this many closes moves the drawn zone's edge (§3.9)
+int   FVR_ZONE_BARS       = 3       // a move outside the drawn zone with at most this many closes counts as returned (§3.9)
 int   FVR_REOPEN_BARS     = 24      // a range can reopen within this many bars of its breakout bar (§4.5)
 float FVR_REOPEN_FAR      = 2.0     // no reopening once a close lay more than this many V_r beyond the edge (§4.5)
 
@@ -318,6 +323,31 @@ fvrMigration(array<float> sqLo, array<float> sqHi, int m, float eB, float eT) =>
                 bits := (rB + rT) / 2 > (eB + eT) / 2 ? FVR_SHIFT_MIG_UP : FVR_SHIFT_MIG_DOWN
     bits
 
+// @function Strength of the move that ends at the newest close (concept §4.4): the largest move over the last 1 to
+// FVR_LEG_WINDOW closes, divided by the size factor K_N that an impulse of that length needs (§2.1). Only moves in the
+// direction d count that reach FVR_IMPULSE_EFF and end at their most extreme close. Divided by V, 1 is the strength of
+// an impulse.
+// @param q The slot's last closes, newest last.
+// @param d The direction of the move: 1 up, -1 down.
+// @param k The impulse size K.
+// @returns The strength in price units; 0 if no move qualifies.
+fvrLegStrength(array<float> q, int d, float k) =>
+    int size = array.size(q)
+    int last = math.min(FVR_LEG_WINDOW, size - 1)
+    float best = 0.0
+    if last >= 1
+        float cNow = array.get(q, size - 1)
+        float path = 0.0
+        float extreme = na
+        for i = 1 to last
+            float ci = array.get(q, size - 1 - i)
+            path += math.abs(array.get(q, size - i) - ci)
+            extreme := i == 1 ? d * ci : math.max(extreme, d * ci)
+            float move = d * (cNow - ci)
+            if move > 0 and d * cNow >= extreme and move >= FVR_IMPULSE_EFF * path
+                best := math.max(best, move / math.max(k, 2.0 * k / 3.0 * math.sqrt(i)))
+    best
+
 // @function Impulse scan (concept §2.1) over the windows N = 1 to 8 of the closes window.
 // It takes no history of its own, so it may be called conditionally and several times per bar (§2.2).
 // @param cw The closes c_t, c_{t-1}, ..., c_{t-8}. An na entry ends the scan.
@@ -496,11 +526,14 @@ fvrReturnAdd(array<float> ret, int side, float far, float wick) =>
     [array.get(ret, b + 2), array.get(ret, b + 3)]
 
 // @function One close of the drawn zone (concept §3.9): it joins the running move outside the zone, or ends that move. A
-// move that ends with at most FVR_ZONE_BARS closes and without a breakout moves the zone's edge to its furthest close.
+// move that ends with at most FVR_ZONE_BARS closes, or that had a breakout, is a returned move. The first one on a side
+// changes nothing; from the second one on, the zone's level is the second-furthest of their furthest closes.
 // @param c The close.
 // @param aB The range's active bottom edge.
 // @param aT The range's active top edge.
 // @param vR The range unit V_r.
+// @param zr The zone's returned moves, 4 floats: per side the furthest and the second-furthest of their furthest closes,
+// the top side first, then the bottom side; na where there is none. Changed in place.
 // @param zB The zone's bottom level before the close; na if there is none.
 // @param zT The zone's top level before the close; na if there is none.
 // @param side The side of the running move before the close: 1 above, -1 below, 0 none.
@@ -508,7 +541,7 @@ fvrReturnAdd(array<float> ret, int side, float far, float wick) =>
 // @param far The furthest of these closes.
 // @param bo Whether a breakout was announced during that move.
 // @returns [zB, zT, side, n, far, bo] after the close.
-fvrZoneClose(float c, float aB, float aT, float vR, float zB, float zT, int side, int n, float far, bool bo) =>
+fvrZoneClose(float c, float aB, float aT, float vR, array<float> zr, float zB, float zT, int side, int n, float far, bool bo) =>
     float b = zB
     float t = zT
     int sd = side
@@ -527,11 +560,21 @@ fvrZoneClose(float c, float aB, float aT, float vR, float zB, float zT, int side
         cnt += 1
         fr := out > 0 ? math.max(fr, c) : math.min(fr, c)
     else if c >= bE and c <= tE and sd != 0
-        if cnt <= FVR_ZONE_BARS and not brk
-            if sd > 0
-                t := fr
-            else
-                b := fr
+        if cnt <= FVR_ZONE_BARS or brk
+            int k = sd > 0 ? 0 : 2
+            float f1 = array.get(zr, k)
+            float f2 = array.get(zr, k + 1)
+            if na(f1) or (sd > 0 ? fr > f1 : fr < f1)
+                array.set(zr, k + 1, f1)
+                array.set(zr, k, fr)
+            else if na(f2) or (sd > 0 ? fr > f2 : fr < f2)
+                array.set(zr, k + 1, fr)
+            float lv = array.get(zr, k + 1)
+            if not na(lv)
+                if sd > 0
+                    t := lv
+                else
+                    b := lv
         sd := 0
         cnt := 0
         fr := na
@@ -872,6 +915,20 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var array<float> kTr = array.new<float>()
     var array<float> kSqL = array.new<float>()
     var array<float> kSqH = array.new<float>()
+    // Strength after a quiet exit (§4.4): the last FVR_LEG_WINDOW + 1 closes, newest last; the strength of the move up to
+    // X in price units (fvrLegStrength); what started the cycle (0 an impulse or a breakout, 1 a quiet exit on the side
+    // of the range's impulse, 2 a quiet exit against it); and the strength behind the current range or the range before,
+    // in units of V.
+    var array<float> clQ = array.new<float>()
+    var float xLeg = 0.0
+    var int xKind = 0
+    var float rRoot = 0.0
+    // Earlier start (§3.10): the last FVR_BACK_BARS bars (FVR_BK_SIZE floats each, slot bar idx at place
+    // idx % FVR_BACK_BARS), the first bar of the first candidate of this impulse that restarted, and the first bar of the
+    // current candidate (slot bar indexes).
+    var array<float> bk = array.new<float>(FVR_BACK_BARS * FVR_BK_SIZE, na)
+    var int fcIdx = na
+    var int csIdx = na
     // Current range
     var int rKey = na
     var int rStatus = FVR_ST_NONE
@@ -911,8 +968,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var float rBoXW = na
     var array<float> ledTaps = array.new<float>()
     // The drawn zone of the current range (§3.9: its levels beyond the active edges, and the running move outside
-    // the zone: side, closes, furthest close, breakout flag), the range's closes for its taps (open time, close, high and
-    // low per entry), the zone tap state (its edges hold the zone the taps were counted against) and the closes counted.
+    // the zone: side, closes, furthest close, breakout flag), the zone's returned moves (layout in fvrZoneClose), the
+    // range's closes for its taps (open time, close, high and low per entry), the zone tap state (its edges hold the zone
+    // the taps were counted against) and the closes counted.
     var int dzKey = na
     var float dzB = na
     var float dzT = na
@@ -920,6 +978,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int dzN = 0
     var float dzFar = na
     var bool dzBo = false
+    var array<float> dzRet = array.new<float>(4, na)
     var array<float> rQ = array.new<float>()
     var array<float> zTp = array.from(float(na), float(na), 0.0, 0.0, 1.0, 1.0, float(na), float(na), float(na), float(na), float(na), float(na))
     var int rQDone = 0
@@ -984,6 +1043,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var int gDzN = 0
     var float gDzFar = na
     var bool gDzBo = false
+    var array<float> gDzRet = array.new<float>(4, na)
+    var float gRoot = 0.0
     var array<float> gQ = array.new<float>()
     var array<float> gZTp = array.new<float>()
     var int gQDone = 0
@@ -1033,6 +1094,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         dzN := 0
         dzFar := na
         dzBo := false
+        array.fill(dzRet, na)
         array.clear(rQ)
         fvrTapReset(zTp)
         rQDone := 0
@@ -1045,6 +1107,13 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         mvFar := na
         mvWick := na
         array.fill(rRet, na)
+        array.clear(clQ)
+        xLeg := 0.0
+        xKind := 0
+        rRoot := 0.0
+        array.fill(bk, na)
+        fcIdx := na
+        csIdx := na
         gKey := na
 
     // ---- Every bar, unconditionally: history references, true range, V and the closes window (§2.2, §11.9) ----
@@ -1111,9 +1180,13 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             dzN := 0
             dzFar := na
             dzBo := false
+            array.fill(dzRet, na)
             array.clear(rQ)
             fvrTapReset(zTp)
             rQDone := 0
+        array.push(clQ, c)
+        if array.size(clQ) > FVR_LEG_WINDOW + 1
+            array.shift(clQ)
         // Step 2: warm-up (§3.1).
         if phase == FVR_PH_WARMUP and not na(v)
             phase := FVR_PH_IDLE
@@ -1205,6 +1278,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 dzN := gDzN
                 dzFar := gDzFar
                 dzBo := gDzBo
+                dzRet := array.copy(gDzRet)
+                rRoot := gRoot
                 zTp := array.copy(gZTp)
                 rQ := array.copy(gQ)
                 rQDone := gQDone
@@ -1294,6 +1369,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             float span = math.abs(x - org)
             retr := span > 0 ? math.max(0.0, d * (x - c)) / span : 0.0
         // Step 5: phase rules (§3.2).
+        float xBefore = x
         if not live
             ev += 0
         else if phase == FVR_PH_IDLE
@@ -1414,15 +1490,12 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                         ev += FVR_EV_LEFT
                         rStatus := FVR_ST_LEFT
                         rExit := side
-                        if side == rDir
-                            // Quiet continuation (§4.4): the impulse that built the range has resumed slowly, so the
-                            // cycle goes on as after a breakout, without an IMPULSE event.
-                            phase := FVR_PH_IMPULSE
-                            d := side
-                            x := c
-                            org := side > 0 ? bE : tE
-                        else
-                            phase := FVR_PH_IDLE
+                        // After a quiet exit (§4.4) the cycle goes on as after a breakout, on both sides and without an
+                        // IMPULSE event. A range then needs an impulse of full strength behind it (xKind, xLeg).
+                        phase := FVR_PH_IMPULSE
+                        d := side
+                        x := c
+                        org := side > 0 ? bE : tE
                 if not left
                     ev += fvrTapStep(tp, c, vRbar)
             else if rN >= FVR_MAX_JOINED or idx - rSIdx + 1 >= FVR_MAX_AGE
@@ -1516,6 +1589,14 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             array.clear(kTr)
             array.clear(kSqL)
             array.clear(kSqH)
+        // The strength of the move up to X, measured on the bar that sets X, and what started the cycle (§4.4).
+        if live and (phase == FVR_PH_IMPULSE or phase == FVR_PH_CANDIDATE) and x == c
+            bool quiet = fvrHasFlag(ev, FVR_EV_LEFT)
+            bool newLeg = quiet or fvrHasFlag(ev, FVR_EV_IMPULSE) or fvrHasFlag(ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(ev, FVR_EV_BREAKOUT_DOWN)
+            if newLeg
+                xKind := not quiet ? 0 : rExit == rDir ? 1 : 2
+            if newLeg or x != xBefore
+                xLeg := fvrLegStrength(clQ, d, k)
         if startCand or joinCand
             float bLo = math.min(o, c)
             float bHi = math.max(o, c)
@@ -1561,13 +1642,18 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             cross := fvrCrossings(kCl)
             if joinCand
                 bool coreOk = not na(cb) and not na(ct) and ct - cb >= FVR_MIN_CORE_TICKS * tick
+                // After a quiet exit the move up to X needs the strength of an impulse. On the side of the impulse behind
+                // the range before, that impulse's strength also counts (§4.4).
+                float legS = xKind == 1 ? math.max(xLeg / v, rRoot) : xLeg / v
+                bool legOk = xKind == 0 or legS >= FVR_LEG_MIN
                 // No range forms on the bar that confirms the breakout of the range before; that range enters
                 // the ledger at the end of this bar.
-                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING and rStatus < FVR_ST_BROKEN
+                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and legOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING and rStatus < FVR_ST_BROKEN
                     // Rule 5: FORMING. The candidate's arrays become the range's arrays.
                     phase := FVR_PH_FORMING
                     ev += FVR_EV_FORMING
                     rKey := kStart
+                    rRoot := legS
                     rStatus := FVR_ST_FORMING
                     rDir := d
                     rBoDir := 0
@@ -1633,6 +1719,65 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     rHistT := array.from(ct)
                     array.clear(exWin)
                     array.clear(rLinks)
+                    // Earlier start (§3.10): from the bar before the candidate back to the first candidate of the same
+                    // impulse, a bar joins if its close lies in the acceptance zone (§3.4) of the range as it has grown so
+                    // far. Up to FVR_BACK_GAP bars in a row outside are skipped. The tap envelope widens to the new Core.
+                    // All closes from the new first bar on become the range's closes for the drawn zone and its taps.
+                    if not na(fcIdx) and fcIdx < rSIdx
+                        float bCB = rCB
+                        float bCT = rCT
+                        float bFB = rFB
+                        float bFT = rFT
+                        int bFirst = rSIdx
+                        int bMin = math.max(fcIdx, idx - FVR_BACK_BARS)
+                        int bOut = 0
+                        int bTake = na
+                        int bN = 0
+                        int j = bFirst - 1
+                        while j >= bMin
+                            int p = (j % FVR_BACK_BARS) * FVR_BK_SIZE
+                            float bc = array.get(bk, p + 4)
+                            bool inZone = math.max(bFB - FVR_TAU * rVR, bCB - FVR_ZONE_CORE * rVR) <= bc and bc <= math.min(bFT + FVR_TAU * rVR, bCT + FVR_ZONE_CORE * rVR)
+                            if inZone
+                                float bo = array.get(bk, p + 1)
+                                bTake := j
+                                bOut := 0
+                                bN += 1
+                                fvrSortedInsert(rBLo, math.min(bo, bc))
+                                fvrSortedInsert(rBHi, math.max(bo, bc))
+                                fvrSortedInsert(rTr, array.get(bk, p + 5))
+                                array.unshift(rSqL, math.min(bo, bc))
+                                array.unshift(rSqH, math.max(bo, bc))
+                                [bcb, bct, bpk] = fvrCoverageCore(rBLo, rBHi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
+                                bCB := bcb
+                                bCT := bct
+                                bFB := math.min(bFB, array.get(bk, p + 3))
+                                bFT := math.max(bFT, array.get(bk, p + 2))
+                            else
+                                bOut += 1
+                                if bOut > FVR_BACK_GAP
+                                    break
+                            j -= 1
+                        if bN > 0
+                            rCB := bCB
+                            rCT := bCT
+                            rFB := bFB
+                            rFT := bFT
+                            rN += bN
+                            rNForm := rN
+                            rSIdx := bTake
+                            rKey := int(array.get(bk, (bTake % FVR_BACK_BARS) * FVR_BK_SIZE))
+                            rHistB := array.from(rCB)
+                            rHistT := array.from(rCT)
+                            fvrTapWiden(tp, rCB, rCT)
+                            array<float> preQ = array.new<float>()
+                            for i = bTake to bFirst - 1
+                                int p = (i % FVR_BACK_BARS) * FVR_BK_SIZE
+                                array.push(preQ, array.get(bk, p))
+                                array.push(preQ, array.get(bk, p + 4))
+                                array.push(preQ, array.get(bk, p + 2))
+                                array.push(preQ, array.get(bk, p + 3))
+                            rQ := array.concat(preQ, rQ)
                 else if kN >= FVR_CAND_TIMEOUT * m
                     // Rule 6: timeout.
                     phase := FVR_PH_IDLE
@@ -1653,10 +1798,10 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         if live and rStatus == FVR_ST_FORMING
             ev += fvrOverlapStep(led, rLinks, bounds, fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE)), fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1)), tick, idx)
         // The drawn zone after this bar (§3.9), and the taps measured at it (§3.7). The zone is the range's active edges,
-        // moved out to the furthest close of each move outside that had at most FVR_ZONE_BARS closes more than tau * V_r
-        // beyond the zone, closed inside again and had no breakout. A new range first replays its candidate's closes,
-        // with the edges and V_r of the bar on which it formed. The taps are counted against the zone; when the zone has
-        // changed, all closes of the range are counted again.
+        // moved out from the second returned move on a side: a move with closes more than tau * V_r beyond the zone that
+        // closed inside again, with at most FVR_ZONE_BARS such closes or with a breakout. A new range first replays its
+        // closes up to the forming bar, with the edges and V_r of that bar. The taps are counted against the zone; when the
+        // zone has changed, all closes of the range are counted again.
         if live and (rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING)
             float aB = fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE))
             float aT = fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1))
@@ -1675,15 +1820,16 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 dzN := 0
                 dzFar := na
                 dzBo := false
+                array.fill(dzRet, na)
                 if nq > 1
                     for j = 0 to nq - 2
-                        [zb0, zt0, zs0, zn0, zf0, zo0] = fvrZoneClose(array.get(rQ, j * FVR_PT_SIZE + 1), aB, aT, rVR, dzB, dzT, dzSide, dzN, dzFar, false)
+                        [zb0, zt0, zs0, zn0, zf0, zo0] = fvrZoneClose(array.get(rQ, j * FVR_PT_SIZE + 1), aB, aT, rVR, dzRet, dzB, dzT, dzSide, dzN, dzFar, false)
                         dzB := zb0
                         dzT := zt0
                         dzSide := zs0
                         dzN := zn0
                         dzFar := zf0
-            [zb1, zt1, zs1, zn1, zf1, zo1] = fvrZoneClose(c, aB, aT, rVR, dzB, dzT, dzSide, dzN, dzFar, dzBo)
+            [zb1, zt1, zs1, zn1, zf1, zo1] = fvrZoneClose(c, aB, aT, rVR, dzRet, dzB, dzT, dzSide, dzN, dzFar, dzBo)
             dzB := zb1
             dzT := zt1
             dzSide := zs1
@@ -1764,6 +1910,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 gDzN := dzN
                 gDzFar := dzFar
                 gDzBo := dzBo
+                gDzRet := array.copy(dzRet)
+                gRoot := rRoot
                 gQ := array.copy(rQ)
                 gZTp := array.copy(zTp)
                 gQDone := rQDone
@@ -1782,15 +1930,33 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             ev += fvrPrune(led, nKeep, idx, horizon)
             if array.size(led) < nBefore
                 fvrTapPrune(ledTaps, led)
-        // Step 7: the range record rec covers every bar since s (§4.1).
+        // Step 7: the range record rec covers every bar since the candidate's first bar (§4.1).
         if rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
             rRec := math.max(rRec, dc)
+        // The first candidate of the current impulse that restarted, for the earlier start (§3.10). Each event that starts
+        // or ends a cycle or a range starts the search anew.
+        if fvrHasFlag(ev, FVR_EV_IMPULSE) or fvrHasFlag(ev, FVR_EV_CANCEL) or fvrHasFlag(ev, FVR_EV_BREAKOUT_UP) or fvrHasFlag(ev, FVR_EV_BREAKOUT_DOWN) or fvrHasFlag(ev, FVR_EV_LEFT) or fvrHasFlag(ev, FVR_EV_FAILED) or fvrHasFlag(ev, FVR_EV_REOPEN) or fvrHasFlag(ev, FVR_EV_DISSOLVED) or fvrHasFlag(ev, FVR_EV_STALE) or fvrHasFlag(ev, FVR_EV_FORMING)
+            fcIdx := na
+        if fvrHasFlag(ev, FVR_EV_CANDIDATE)
+            csIdx := idx
+        if fvrHasFlag(ev, FVR_EV_RESTART) and not na(csIdx)
+            if na(fcIdx)
+                fcIdx := csIdx
+            csIdx := na
 
     // Bar t joins the V window only after V_t has been taken (§1.2).
     if counted
         array.push(trWin, tr)
         if array.size(trWin) > FVR_V_MAX_BARS
             array.shift(trWin)
+        // The bar store of the earlier start (§3.10). Bar t is written last, so the engine sees only bars before t.
+        int bp = (cnt % FVR_BACK_BARS) * FVR_BK_SIZE
+        array.set(bk, bp, float(tOpen))
+        array.set(bk, bp + 1, o)
+        array.set(bk, bp + 2, h)
+        array.set(bk, bp + 3, l)
+        array.set(bk, bp + 4, c)
+        array.set(bk, bp + 5, tr)
         cnt += 1
         lastT := tOpen
     // The native call exports the state after this bar (§7.2); the harness can export it after every bar.
@@ -1832,12 +1998,12 @@ var array<int> R_SCAN = array.from(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 
 // ---- Cases: the first C_PRE bars of the reference, then the bars of C_POST ----
 // C_BOUNDS is the boundary mode: 0 Core, 1 Full, 2 Taps. C_KEEP and C_HOR are N_keep and the horizon. A number in C_POST is
 // a close: o = previous close, h = max(o, c) + 0.25 V, l = min(o, c) - 0.25 V. Four numbers are a bar: o/h/l/c.
-var array<string> C_NAME = array.from("R Core", "R Full", "R Taps", "S1 Pullback", "S2 Choppy grind out", "S3 Smooth grind out", "S4 Slow wide grind", "S5 Steady exit", "S6 Failed, then real", "S7 V-shape", "S8 Stacked range", "S9 Drift", "S10 Immediate return", "S11 Endless range", "S12 Drifting candidate", "S13 Old range", "S14 Impulsive exit", "S15 Strong bar, next range", "S16 Persistent swing", "S17 Gap bar", "S18 Full inside box", "S19 Six-bar bounce", "S20 Quiet continuation", "S21 Quiet reversal exit", "S22 Tap edge, Core", "S22 Tap edge, Taps", "S23 Consumed", "S24 Retention order", "S25 Expiry", "S26 Link accepts", "S27 Early swing", "S28 Two-bar breakout", "S29 Reopened range", "S30 Return from too far", "S31 Return too late", "S32 Newer range removed", "S33 Returned moves, Core", "S33 Returned moves, Full", "S34 Drawn zone")
-var array<int> C_PRE = array.from(65, 65, 65, 13, 29, 29, 29, 29, 30, 15, 29, 65, 28, 19, 13, 37, 19, 19, 13, 29, 29, 42, 29, 29, 28, 28, 65, 65, 65, 37, 13, 29, 29, 29, 29, 29, 29, 29, 29)
-var array<int> C_LEN = array.from(0, 0, 0, 20, 60, 60, 80, 30, 11, 16, 12, 40, 10, 300, 30, 14, 40, 43, 150, 4, 6, 24, 26, 26, 14, 14, 8, 28, 16, 15, 30, 18, 14, 12, 29, 20, 13, 14, 13)
-var array<int> C_BOUNDS = array.from(0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)
-var array<int> C_KEEP = array.from(10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 2, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10)
-var array<int> C_HOR = array.from(500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 50, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500)
+var array<string> C_NAME = array.from("R Core", "R Full", "R Taps", "S1 Pullback", "S2 Choppy grind out", "S3 Smooth grind out", "S4 Slow wide grind", "S5 Steady exit", "S6 Failed, then real", "S7 V-shape", "S8 Stacked range", "S9 Drift", "S10 Immediate return", "S11 Endless range", "S12 Drifting candidate", "S13 Old range", "S14 Impulsive exit", "S15 Strong bar, next range", "S16 Persistent swing", "S17 Gap bar", "S18 Full inside box", "S19 Six-bar bounce", "S20 Quiet continuation", "S21 Quiet reversal exit", "S22 Tap edge, Core", "S22 Tap edge, Taps", "S23 Consumed", "S24 Retention order", "S25 Expiry", "S26 Link accepts", "S27 Early swing", "S28 Two-bar breakout", "S29 Reopened range", "S30 Return from too far", "S31 Return too late", "S32 Newer range removed", "S33 Returned moves, Core", "S33 Returned moves, Full", "S34 Drawn zone", "S35 Earlier start", "S36 Start stays", "S37 Strong quiet exit", "S38 Weak trend, no range")
+var array<int> C_PRE = array.from(65, 65, 65, 13, 29, 29, 29, 29, 30, 15, 29, 65, 28, 19, 13, 37, 19, 19, 13, 29, 29, 42, 29, 29, 28, 28, 65, 65, 65, 37, 13, 29, 29, 29, 29, 29, 29, 29, 13, 13, 13, 29, 19)
+var array<int> C_LEN = array.from(0, 0, 0, 20, 60, 60, 80, 30, 11, 16, 12, 45, 10, 300, 30, 14, 40, 43, 150, 4, 6, 24, 26, 26, 14, 14, 8, 28, 16, 15, 30, 18, 14, 12, 29, 20, 13, 14, 22, 14, 15, 26, 69)
+var array<int> C_BOUNDS = array.from(0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0)
+var array<int> C_KEEP = array.from(10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 2, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10)
+var array<int> C_HOR = array.from(500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 50, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500)
 var array<string> C_POST = array.from("",
      "",
      "",
@@ -1849,7 +2015,7 @@ var array<string> C_POST = array.from("",
      "905 925 900 935 915 930 910 925 777.6 630.2 482.8",
      "901.8 794.6 687.4 580.2 560.1 600.3 560.1 600.3 560.1 600.3 560.1 600.3 560.1 600.3 560.1 600.3",
      "1134 1174.2 1154.1 1194.3 1154.1 1194.3 1154.1 1194.3 1154.1 1194.3 1154.1 1194.3",
-     "347.6 394.5 361 407.9 374.4 421.3 387.8 434.7 401.2 448.1 414.6 461.5 428 474.9 441.4 488.3 454.8 501.7 468.2 515.1 481.6 528.5 495 541.9 508.4 555.3 521.8 568.7 535.2 582.1 548.6 595.5 562 608.9 575.4 622.3 588.8 635.7 602.2 649.1",
+     "347.6 394.5 361 407.9 374.4 421.3 387.8 434.7 401.2 448.1 414.6 461.5 428 474.9 441.4 488.3 454.8 501.7 468.2 515.1 481.6 528.5 495 541.9 508.4 555.3 521.8 568.7 535.2 582.1 548.6 595.5 562 608.9 575.4 622.3 588.8 635.7 602.2 649.1 615.6 662.5 629 675.9 642.4",
      "1015 950 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1",
      "909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1",
      "1035.3 1028.6 1021.9 1015.2 1008.5 1001.8 995.1 988.4 981.7 975 968.3 961.6 954.9 948.2 941.5 934.8 928.1 921.4 914.7 908 901.3 894.6 887.9 881.2 874.5 867.8 861.1 854.4 847.7 841",
@@ -1876,89 +2042,101 @@ var array<string> C_POST = array.from("",
      "1134 1084.9 1125.1 1084.9 1125.1 1084.9 1125.1 1084.9 1125.1 1084.9 1125.1 1084.9 1125.1 1084.9 1125.1 975 930 950 960 940",
      "845 900 950 815 910 960 905 955 1035 960 1030 950 900",
      "930 860 800 752 850 900 950 890 830 770 712 850 900 950",
-     "1040 1045 1035 960 900 950 1066 1068 1070 1067 960 900 950")
+     "940 900 945 905 935 900 940 910 930 1030 930 900 940 790 785 795 790 905 930 800 910 940",
+     "1000 960 990 950 1110 1120 1130 985 940 980 935 990 950 985",
+     "1000 960 990 950 1110 1120 1130 1140 985 940 980 935 990 950 985",
+     "959.8 919.6 879.4 839.2 799 758.8 718.6 678.4 638.2 598 557.8 517.6 477.4 437.2 417.1 457.3 417.1 457.3 417.1 457.3 417.1 457.3 417.1 457.3 417.1 457.3",
+     "909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 909.9 950.1 1097.5 1077.4 1117.6 1077.4 1117.6 1077.4 1117.6 1077.4 1117.6 1077.4 1117.6 1077.4 1117.6 1124.3 1151.1 1177.9 1204.7 1231.5 1258.3 1285.1 1311.9 1338.7 1365.5 1392.3 1419.1 1445.9 1472.7 1452.6 1492.8 1452.6 1492.8 1452.6 1492.8 1452.6 1492.8 1452.6 1492.8 1452.6 1492.8")
 // Expected: the events after the prefix (reference case: of all bars) without CANDIDATE and the tap events, the state
 // after the last bar, and the checksums over all outputs of every bar, with V fixed and with the expanding V.
 var array<string> X_LOG = array.from("#7 IMPULSE; #13 RESTART; #19 FORMING; #30 BREAKOUT_DOWN; #35 CONFIRMED; #43 RESTART; #47 RESTART; #53 FORMING",
      "#7 IMPULSE; #13 RESTART; #19 FORMING; #32 BREAKOUT_DOWN+BO_IMPULSE; #37 CONFIRMED; #43 RESTART; #47 RESTART; #53 FORMING",
      "#7 IMPULSE; #13 RESTART; #19 FORMING; #30 BREAKOUT_DOWN; #35 CONFIRMED; #43 RESTART; #47 RESTART; #53 FORMING",
      "#28 CANCEL",
-     "#40 EXCURSION; #41 EXCURSION; #42 EXCURSION; #43 EXCURSION; #44 EXCURSION; #45 EXCURSION+LEFT",
+     "#40 EXCURSION; #41 EXCURSION; #42 EXCURSION; #43 EXCURSION; #44 EXCURSION; #45 EXCURSION+LEFT; #70 CANCEL",
      "#40 EXCURSION; #41 EXCURSION; #42 EXCURSION; #43 EXCURSION; #44 EXCURSION; #45 EXCURSION+LEFT",
      "#41 MOVED; #43 MOVED; #45 MOVED; #47 MOVED; #49 MOVED; #51 MOVED; #53 MOVED; #55 MOVED; #57 MOVED; #59 MOVED; #61 MOVED; #63 MOVED; #65 MOVED; #67 MOVED; #69 MOVED; #71 MOVED; #73 MOVED; #75 MOVED; #77 MOVED; #79 MOVED; #81 MOVED; #83 MOVED; #85 MOVED; #87 MOVED; #89 MOVED; #91 MOVED; #93 MOVED; #95 MOVED; #97 MOVED; #99 MOVED; #101 MOVED; #103 MOVED; #105 MOVED; #107 MOVED; #109 MOVED",
      "#36 EXCURSION; #37 EXCURSION; #38 EXCURSION; #39 EXCURSION; #40 EXCURSION; #41 EXCURSION+LEFT",
      "#31 FAILED+MOVED; #40 BREAKOUT_DOWN+BO_IMPULSE",
      "#18 IMPULSE+CANCEL; #26 FORMING",
      "#30 BREAKOUT_UP+BO_IMPULSE; #35 CONFIRMED; #37 FORMING",
-     "#104 DISSOLVED",
+     "#109 DISSOLVED; #110 REENTRY",
      "#29 BREAKOUT_UP; #30 FAILED",
-     "#314 STALE; #315 REENTRY; #316 ACCEPTED",
+     "#312 STALE; #313 REENTRY; #314 ACCEPTED",
      "#37 CANCEL",
      "#40 IMPULSE+CANCEL; #41 REENTRY; #42 ACCEPTED; #47 FORMING+LINK",
      "#47 EXCURSION; #48 EXCURSION; #49 EXCURSION; #50 EXCURSION; #51 EXCURSION; #52 EXCURSION+DEFER; #53 BREAKOUT_UP+BO_IMPULSE; #58 CONFIRMED",
      "#50 BREAKOUT_UP; #55 CONFIRMED; #56 FORMING",
-     "#20 FORMING",
+     "#20 FORMING; #22 EXCURSION; #23 EXCURSION; #24 EXCURSION; #25 EXCURSION; #26 EXCURSION; #27 EXCURSION+LEFT; #30 CANCEL+REENTRY; #31 ACCEPTED",
      "#30 EXCURSION",
      "#30 NOJOIN; #31 NOJOIN; #32 NOJOIN; #33 NOJOIN; #34 NOJOIN; #35 NOJOIN",
      "#44 RESTART; #48 RESTART; #54 FORMING",
      "#32 EXCURSION; #33 EXCURSION; #34 EXCURSION; #35 EXCURSION; #36 EXCURSION; #37 EXCURSION+LEFT; #49 FORMING",
      "#36 EXCURSION; #37 EXCURSION; #38 EXCURSION; #39 EXCURSION; #40 EXCURSION; #41 EXCURSION+LEFT",
      "#29 BREAKOUT_UP; #31 FAILED; #33 BREAKOUT_UP; #34 FAILED+MOVED; #39 IMPULSE+BREAKOUT_UP",
-     "#29 BREAKOUT_UP; #31 FAILED; #33 BREAKOUT_UP; #34 FAILED+MOVED; #39 IMPULSE+BREAKOUT_UP",
+     "#39 IMPULSE+BREAKOUT_UP",
      "#66 BREAKOUT_UP; #70 REENTRY; #71 CONFIRMED+ACCEPTED; #73 CONSUMED",
      "#66 BREAKOUT_UP; #71 CONFIRMED; #73 IMPULSE+CANCEL+REENTRY; #74 ACCEPTED; #75 CONSUMED; #82 FORMING; #88 BREAKOUT_UP; #93 CONFIRMED",
      "#81 EXPIRED",
      "#40 IMPULSE+CANCEL; #42 REENTRY; #48 FORMING+ACCEPTED+LINK",
-     "#20 FORMING; #21 EXCURSION; #22 EXCURSION; #23 EXCURSION; #24 EXCURSION; #25 EXCURSION; #26 EXCURSION+LEFT; #30 REENTRY; #31 ACCEPTED",
+     "#20 FORMING; #22 EXCURSION; #23 EXCURSION; #24 EXCURSION; #25 EXCURSION; #26 EXCURSION; #27 EXCURSION+LEFT; #30 CANCEL+REENTRY; #31 ACCEPTED",
      "#33 EXCURSION; #42 BREAKOUT_DOWN; #47 CONFIRMED",
      "#30 BREAKOUT_UP+BO_IMPULSE; #35 CONFIRMED; #37 CANCEL+REENTRY; #38 ACCEPTED+REOPEN",
      "#30 IMPULSE+BREAKOUT_UP; #35 CONFIRMED; #37 CANCEL+REENTRY; #38 ACCEPTED",
      "#30 BREAKOUT_UP+BO_IMPULSE; #35 CONFIRMED; #36 FORMING; #56 BREAKOUT_DOWN+REENTRY; #57 ACCEPTED",
      "#30 BREAKOUT_UP+BO_IMPULSE; #35 CONFIRMED; #36 FORMING; #45 BREAKOUT_DOWN+REENTRY; #46 ACCEPTED+REOPEN",
      "#30 BREAKOUT_DOWN; #31 FAILED+MOVED; #34 MOVED; #41 MOVED",
-     "#33 EXCURSION; #40 EXCURSION; #41 MOVED",
-     "#40 MOVED")
-var array<string> X_END = array.from("forming n 18 Core 154-361 Full 134-397 Taps 152-361 zone na/369 taps 0/1 [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 3/1]",
-     "forming n 18 Core 154-361 Full 134-397 Taps 152-361 zone na/na taps 0/1 [#14 st 3 rel 0 acc #32 n 18 Core 873-1000 taps 0/1]",
-     "forming n 18 Core 154-361 Full 134-397 Taps 152-361 zone na/369 taps 0/1 [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 3/1]",
+     "#33 EXCURSION; #39 NOJOIN; #40 EXCURSION; #41 MOVED",
+     "#19 FORMING; #23 EXCURSION; #27 BREAKOUT_DOWN; #31 FAILED; #33 EXCURSION; #34 MOVED",
+     "#18 RESTART; #26 FORMING",
+     "#18 RESTART; #27 FORMING",
+     "#35 EXCURSION; #36 EXCURSION; #37 EXCURSION; #38 EXCURSION; #39 EXCURSION; #40 EXCURSION+LEFT; #50 FORMING",
+     "#50 BREAKOUT_UP; #55 CONFIRMED; #56 FORMING; #66 EXCURSION; #67 EXCURSION; #68 EXCURSION; #69 EXCURSION; #70 EXCURSION; #71 EXCURSION+LEFT")
+var array<string> X_END = array.from("forming n 21 Core 155-361 Full 134-397 Taps 152-361 zone na/354 taps 1/1 [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 3/3]",
+     "forming n 21 Core 155-361 Full 134-397 Taps 152-361 zone na/na taps 1/1 [#12 st 3 rel 0 acc #32 n 20 Core 873-1000 taps 1/1]",
+     "forming n 21 Core 155-361 Full 134-397 Taps 152-361 zone na/354 taps 1/1 [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 3/3]",
      "none",
-     "none [#14 st 4 rel 0 acc #45 n 26 Core 873-991 taps 3/1]",
-     "none [#14 st 4 rel 0 acc #45 n 26 Core 873-993 taps 3/1]",
-     "forming n 96 Core 192.65-993.3 Full 155.8-1107 Taps 192.65-1009 zone 172.55/na taps 1/0",
-     "none [#14 st 4 rel 0 acc #41 n 22 Core 873-993 taps 3/1]",
-     "pending n 25 Core 842-979 Full 760.85-1107 Taps 842-1009 zone 819/na taps 3/2",
+     "none [#12 st 4 rel 0 acc #45 n 28 Core 873-993 taps 3/3]",
+     "none [#12 st 4 rel 0 acc #45 n 28 Core 873-993 taps 3/3]",
+     "forming n 98 Core 192.65-993.3 Full 155.8-1107 Taps 192.65-1040 zone 192.65/na taps 1/0",
+     "none [#12 st 4 rel 0 acc #41 n 24 Core 873-1000 taps 3/3]",
+     "pending n 27 Core 842-991 Full 760.85-1107 Taps 842-1040 zone 842/na taps 3/4",
      "forming n 11 Core 560.1-600.3 Full 543.35-617.05 Taps 560.1-600.3 zone na/na taps 5/5",
-     "forming n 10 Core 1154.1-1194.3 Full 1137.35-1211.05 Taps 1154.1-1194.3 zone na/na taps 4/5 [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 2/1]",
-     "none [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 3/1] [#48 st 5 rel 0 acc #104 n 56 Core 177-608.9 taps 0/1]",
-     "forming n 24 Core 879-991 Full 771-1107 Taps 873-1009 zone 819/na taps 2/1",
-     "none [#14 st 6 rel 2 acc #319 n 300 Core 909.9-950.1 taps 148/148]",
+     "forming n 10 Core 1154.1-1194.3 Full 1137.35-1211.05 Taps 1154.1-1194.3 zone na/na taps 4/5 [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 2/3]",
+     "none [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 3/3] [#45 st 5 rel 1 acc #109 n 64 Core 155-649.1 taps 0/1]",
+     "forming n 26 Core 884-991 Full 771-1107 Taps 873-1040 zone na/na taps 3/7",
+     "none [#12 st 6 rel 2 acc #319 n 300 Core 909.9-950.1 taps 147/148]",
      "none",
-     "forming n 10 Core 909.9-950.1 Full 893.15-1000.35 Taps 909.9-950.1 zone na/na taps 4/5 [#14 st 3 rel 2 acc #51 n 16 Core 873-1000 taps 3/1]",
-     "none [#14 st 3 rel 0 acc #53 n 33 Core 909.9-950.1 taps 14/14]",
-     "forming n 12 Core 1077.4-1117.6 Full 1060.65-1134.35 Taps 1077.4-1117.6 zone na/na taps 5/6 [#14 st 3 rel 0 acc #50 n 36 Core 909.9-950.1 taps 16/16]",
-     "forming n 150 Core 816-1073.8 Full 799.25-1100.75 Taps 816-1084 zone na/1073.8 taps 9/9",
-     "forming n 19 Core 873-1000 Full 771-1176.75 Taps 873-1009 zone 819/1160 taps 1/2",
-     "forming n 16 Core 873-1000 Full 771-1107 Taps 873-1009 zone na/na taps 0/1",
-     "forming n 18 Core 154-361 Full 134-397 Taps 152-361 zone na/369 taps 0/1 [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 3/1]",
-     "forming n 12 Core 1428.8-1469 Full 1412.05-1485.75 Taps 1428.8-1469 zone na/na taps 5/6 [#14 st 4 rel 0 acc #37 n 18 Core 873-1000 taps 2/1]",
-     "none [#14 st 4 rel 0 acc #41 n 22 Core 873-993 taps 3/1]",
-     "pending n 22 Core 879-1040 Full 771-1107 Taps 873-1045 zone 819/na taps 5/2",
-     "pending n 22 Core 879-1040 Full 771-1107 Taps 873-1045 zone 819/na taps 5/2",
-     "none [#14 st 3 rel 3 acc #72 n 16 Core 873-1000 taps 3/1] [#48 st 3 rel 0 acc #66 n 18 Core 154-361 taps 0/1]",
-     "broken n 11 Core 59.9-100.1 Full 43.15-116.85 Taps 59.9-100.1 zone na/na taps 5/5 [#14 st 3 rel 0 acc #30 n 16 Core 873-1000 taps 3/1] [#77 st 3 rel 0 acc #88 n 11 Core 59.9-100.1 taps 5/5]",
-     "forming n 34 Core 279.9-339 Full 134-397 Taps 152-361 zone na/369 taps 1/2",
-     "forming n 10 Core 854.9-895.1 Full 838.15-911.85 Taps 854.9-895.1 zone na/na taps 4/5 [#14 st 3 rel 2 acc #48 n 16 Core 873-1000 taps 3/1]",
-     "none [#14 st 4 rel 2 acc #36 n 7 Core 1001.28-1084 taps 1/1]",
-     "broken n 27 Core 873-993 Full 771-1158.75 Taps 873-1009 zone na/na taps 1/2 [#14 st 3 rel 0 acc #42 n 27 Core 873-993 taps 1/2]",
-     "forming n 22 Core 873-1134 Full 771-1150.75 Taps 873-1134 zone 819/na taps 2/2",
-     "none [#14 st 3 rel 2 acc #41 n 16 Core 873-1000 taps 2/1]",
-     "pending n 25 Core 1110-1130 Full 1093.25-1150.75 Taps 1110-1130 zone na/na taps 10/9 [#14 st 3 rel 2 acc #58 n 16 Core 873-1000 taps 2/1]",
-     "forming n 20 Core 873-1134 Full 771-1150.75 Taps 873-1134 zone 819/na taps 1/2",
-     "forming n 28 Core 819-1030 Full 771-1107 Taps 819-1030 zone 819/1035 taps 4/5",
-     "forming n 28 Core 752-991 Full 695.25-1107 Taps 752-1009 zone 712/na taps 1/2",
-     "forming n 29 Core 879-1045 Full 771-1107 Taps 873-1045 zone 819/1045 taps 4/2")
-var array<float> X_SUM = array.from(317618278.0, 341510106.0, 765664608.0, 711932949.0, 589263179.0, 290758909.0, 725599576.0, 129375321.0, 197577865.0, 722220334.0, 267768588.0, 514094364.0, 609054020.0, 498152799.0, 705297699.0, 369157294.0, 143821979.0, 56562363.0, 558438570.0, 667092786.0, 407804857.0, 130352109.0, 765713193.0, 583008123.0, 175902792.0, 735069241.0, 744671714.0, 157374053.0, 739174742.0, 70407483.0, 471291284.0, 30546815.0, 600965461.0, 471289770.0, 647738876.0, 391631615.0, 867348817.0, 414269730.0, 691763610.0)
-var array<float> X_FREE = array.from(816913001.0, 816913001.0, 816913001.0, 593390906.0, 334475810.0, 449850490.0, 608491069.0, 95697692.0, 153929187.0, 705555740.0, 548747926.0, 236254957.0, 764580974.0, 471826360.0, 720964805.0, 390169162.0, 762875938.0, 97974059.0, 673380206.0, 284891517.0, 958836993.0, 419152644.0, 224278724.0, 167270326.0, 19705108.0, 19705108.0, 87856577.0, 665781958.0, 877790589.0, 166576813.0, 605153375.0, 278349685.0, 932091233.0, 79354757.0, 667569232.0, 114303443.0, 908607515.0, 339551215.0, 233099314.0)
+     "forming n 10 Core 909.9-950.1 Full 893.15-1000.35 Taps 909.9-950.1 zone na/na taps 4/5 [#12 st 3 rel 2 acc #51 n 18 Core 873-1000 taps 3/3]",
+     "none [#12 st 3 rel 0 acc #53 n 35 Core 909.9-950.1 taps 14/15]",
+     "forming n 12 Core 1077.4-1117.6 Full 1060.65-1134.35 Taps 1077.4-1117.6 zone na/na taps 5/6 [#12 st 3 rel 0 acc #50 n 38 Core 909.9-950.1 taps 16/17]",
+     "none [#12 st 4 rel 2 acc #163 n 9 Core 826.2-899 taps 1/1]",
+     "forming n 21 Core 873-1000 Full 771-1176.75 Taps 873-1040 zone na/na taps 3/3",
+     "forming n 18 Core 873-1000 Full 771-1107 Taps 873-1040 zone na/na taps 1/1",
+     "forming n 21 Core 155-361 Full 134-397 Taps 152-361 zone na/354 taps 1/1 [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 3/3]",
+     "forming n 12 Core 1428.8-1469 Full 1412.05-1485.75 Taps 1428.8-1469 zone na/na taps 5/6 [#12 st 4 rel 0 acc #37 n 20 Core 873-1009 taps 2/3]",
+     "none [#12 st 4 rel 0 acc #41 n 24 Core 873-1000 taps 3/3]",
+     "pending n 24 Core 879-1040 Full 771-1107 Taps 873-1045 zone na/1040 taps 5/6",
+     "pending n 27 Core 879-1040 Full 771-1107 Taps 873-1045 zone na/na taps 5/6",
+     "none [#12 st 3 rel 3 acc #72 n 18 Core 873-1000 taps 3/3] [#45 st 3 rel 0 acc #66 n 21 Core 155-361 taps 1/1]",
+     "broken n 11 Core 59.9-100.1 Full 43.15-116.85 Taps 59.9-100.1 zone na/na taps 5/5 [#12 st 3 rel 0 acc #30 n 18 Core 873-1000 taps 3/3] [#77 st 3 rel 0 acc #88 n 11 Core 59.9-100.1 taps 5/5]",
+     "forming n 37 Core 279.9-326 Full 134-397 Taps 152-361 zone na/354 taps 3/10",
+     "forming n 10 Core 854.9-895.1 Full 838.15-911.85 Taps 854.9-895.1 zone na/na taps 4/5 [#12 st 3 rel 2 acc #48 n 18 Core 873-1000 taps 3/3]",
+     "none [#13 st 4 rel 2 acc #36 n 9 Core 1001.28-1073.8 taps 1/1]",
+     "broken n 29 Core 873-1000 Full 771-1158.75 Taps 873-1040 zone na/na taps 3/3 [#12 st 3 rel 0 acc #42 n 29 Core 873-1000 taps 3/3]",
+     "forming n 24 Core 873-1134 Full 771-1150.75 Taps 873-1134 zone na/na taps 2/2",
+     "none [#12 st 3 rel 2 acc #41 n 18 Core 873-1000 taps 2/3]",
+     "pending n 25 Core 1110-1130 Full 1093.25-1150.75 Taps 1110-1130 zone na/na taps 10/9 [#12 st 3 rel 2 acc #58 n 18 Core 873-1000 taps 2/3]",
+     "forming n 22 Core 873-1134 Full 771-1150.75 Taps 873-1134 zone na/na taps 1/2",
+     "forming n 30 Core 819-1030 Full 771-1107 Taps 819-1040 zone 819/1030 taps 4/3",
+     "forming n 29 Core 752-991 Full 695.25-1107 Taps 752-1040 zone 752/na taps 1/2",
+     "forming n 17 Core 800-940 Full 773.25-1058.75 Taps 800-945 zone 800/1030 taps 2/2",
+     "forming n 13 Core 940-1000 Full 873-1146.75 Taps 935-1042 zone na/na taps 4/5",
+     "forming n 7 Core 935-990 Full 918.25-1156.75 Taps 935-990 zone na/na taps 3/2",
+     "forming n 11 Core 417.1-457.3 Full 400.35-474.05 Taps 417.1-457.3 zone na/na taps 5/5 [#12 st 4 rel 0 acc #40 n 23 Core 873-1000 taps 3/3]",
+     "none [#12 st 3 rel 0 acc #50 n 38 Core 909.9-950.1 taps 16/17] [#51 st 4 rel 0 acc #71 n 15 Core 1077.4-1117.6 taps 5/6]")
+var array<float> X_SUM = array.from(35093132.0, 113460678.0, 506758962.0, 711932949.0, 387648526.0, 221331545.0, 525912479.0, 652762316.0, 139412941.0, 722220334.0, 637264274.0, 932271118.0, 966452335.0, 721687196.0, 705297699.0, 80556798.0, 769734328.0, 326707698.0, 686458732.0, 497419475.0, 280937276.0, 838667977.0, 878280677.0, 626576150.0, 684987813.0, 600715045.0, 556735725.0, 773899290.0, 230951565.0, 538581650.0, 918920215.0, 672285951.0, 86246865.0, 631196070.0, 396028546.0, 980039887.0, 376947986.0, 227465258.0, 635623084.0, 702357899.0, 592087776.0, 996293634.0, 340245813.0)
+var array<float> X_FREE = array.from(816913001.0, 816913001.0, 816913001.0, 593390906.0, 334475810.0, 449850490.0, 608491069.0, 95697692.0, 153929187.0, 705555740.0, 548747926.0, 649585289.0, 764580974.0, 471826360.0, 720964805.0, 390169162.0, 762875938.0, 97974059.0, 673380206.0, 284891517.0, 958836993.0, 419152644.0, 224278724.0, 167270326.0, 19705108.0, 19705108.0, 87856577.0, 665781958.0, 877790589.0, 166576813.0, 605153375.0, 278349685.0, 932091233.0, 79354757.0, 667569232.0, 114303443.0, 908607515.0, 339551215.0, 122015217.0, 886860560.0, 463633057.0, 187370032.0, 248665272.0)
 
 // ---- Helpers ----
 // @function One step of a checksum: multiply by 31, add the value in thousandths, keep the rest modulo 1,000,000,007.
