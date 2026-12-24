@@ -3,9 +3,9 @@
 These are the labelled ranges behind the calibration of §12.7 in the [concept](../../docs/concept.md). The project owner confirmed each label on a review page. 40 of 83 proposed cases were confirmed; 34 of the 43 others were rejected because the impulse is too weak.
 
 - **No market data in this file.** Only symbols, bar times and labels. All times are bar open times in UTC; daily cases show the date of the bar's open in UTC.
-- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20), and all 18 cases of rounds 1 to 3 were known when the rules of version 1.0 were chosen. Round 4 was picked by a script and labelled after version 1.0.0 was released, to test two more rules (§12.7, D32). No rule of 1.0 was fitted to it. Round 5 was picked by a script and labelled on 2026-12-22, after the new rules of version 1.2 and the criteria for them were fixed (§12.7, D33 to D35). No value was changed on it.
+- **Rounds:** the first 14 cases also served to find the rule changes of M8 (D18, D20), and all 18 cases of rounds 1 to 3 were known when the rules of version 1.0 were chosen. Round 4 was picked by a script and labelled after version 1.0.0 was released, to test two more rules (§12.7, D32). No rule of 1.0 was fitted to it. Round 5 was picked by a script and labelled on 2026-12-22, after the new rules of version 1.2 and the criteria for them were fixed (§12.7, D33 to D35). No value was changed on it. Rounds 6 and 7 (2026-12-23) judged single alerts and impulses on new charts and added no labelled range (§12.7, D38, D39). All 40 cases were known when the rules of version 1.3 were chosen.
 - **Sessions:** the stock charts include extended trading hours, as the bar times of cases 9 and 23 show.
-- **Not covered yet:** sideways stretches without a range. They follow after version 1.0 (D25).
+- **Not covered yet:** labelled sideways stretches without a range. So far only the generated suites N1 to N3 (§12.5) test them.
 
 ## Labels
 
@@ -53,6 +53,66 @@ These are the labelled ranges behind the calibration of §12.7 in the [concept](
 | 40 | 5 | ICEUS:SB1! | 15m | 2026-08-19 16:30 to 2026-08-20 08:15 | 2026-08-20 08:30 to 13:15 | 2026-08-20 13:30, up |
 
 In case 6 the owner later corrected the range's start and removed the breakout: the range goes on for longer than shown. In case 20 the owner moved the proposed impulse. In case 22 the owner noted that the range is very short. In case 21 the market pauses between the range's last bar and the breakout bar.
+
+## Results of version 1.3.0, all rounds
+
+Default inputs, measured in TradingView on 2026-12-24 on the full chart history, with the same tool and the same definitions as rounds 1 to 3 below. The cases were measured twice, with the default impulse filter ("Quiet start") and with the filter off. This is not a blind test: all 40 cases were known when the rules of version 1.3 were chosen (§12.7, sixth pass).
+
+"Range drawn" is the column "Range found" of the sections below. "Range announced" means that this range also sends an alert for a new range. Results that differ from 1.2.0 are bold, with the result of 1.2.0 in brackets. "Muted" means that the default filter holds the alert back; with the filter off it is sent. The last column of numbers shows the defaults with "Alert: failed breakout" on.
+
+| # | Chart | Range drawn | Range announced | Breakout signalled | Extra alerts, 1.2.0 | Extra alerts, filter off | Extra alerts, defaults | Defaults with failed breakouts | Note |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | OANDA:EURUSD 1H | yes | yes | yes | 1 | 1 | 1 | 2 |  |
+| 2 | OANDA:USDJPY 15m | no | no | no | 4 | 5 | 4 | 6 | an older range continues there; the breakout alert on the labelled bar belongs to that range |
+| 3 | OANDA:XAUUSD 15m | yes | yes | yes | 1 | 0 | 0 | 0 | the range starts 1 bar late |
+| 4 | NYMEX:CL1! 1D | yes | yes | no | 0 | 0 | 0 | 0 | the breakout bar is too weak; the range goes on |
+| 5 | BINANCE:BTCUSDT 4H | yes | **muted** (yes) | no | 1 | 2 | 2 | 2 | muted: no quiet start; the labelled range is wider than the Core, and the range ends quietly two bars before the label |
+| 6 | BINANCE:ETHUSDT 5m | no | no | - | 2 | 2 | 2 | 2 | no range forms after the impulse |
+| 7 | OANDA:AUDUSD 5m | yes | yes | yes | 3 | 3 | 3 | 3 |  |
+| 8 | COMEX:SI1! 1H | yes | yes | yes | 2 | 0 | 0 | 0 |  |
+| 9 | NASDAQ:MSFT 4H | **no** (yes) | **no** (yes) | **no** (yes) | 2 | 2 | 0 | 0 | lost: the pullback is 42 to 44% on every bar on which the range could form |
+| 10 | CME_MINI:ES1! 15m | **no** (yes) | **no** (yes) | **no** (yes) | 1 | 0 | 0 | 0 | lost: one tap at each edge up to the breakout |
+| 11 | BINANCE:BTCUSDT 1D | yes | yes | no | 4 | 4 | 4 | 5 | the labelled range is wider than the Core; a first breakout fails, the second comes 3 bars too early |
+| 12 | NASDAQ:NVDA 5m | yes | yes | no | 1 | 1 | 1 | 1 | the range ends quietly 5 bars after the label |
+| 13 | CME_MINI:NQ1! 1H | yes | **muted** (yes) | **muted** (yes) | 0 | 0 | 0 | 0 | muted: no quiet start |
+| 14 | OANDA:EURJPY 4H | yes | yes | yes | 1 | 1 | 1 | 1 |  |
+| 15 | OANDA:GBPUSD 1H | yes | yes | - | 4 | 3 | 3 | 4 |  |
+| 16 | BINANCE:ETHUSDT 1D | yes | yes | - | 2 | 2 | 2 | 3 |  |
+| 17 | OANDA:GBPUSD 5m | no | no | no | 5 | 3 | 1 | 1 | the range starts 3 bars early, so the case counts as missed; its breakout on the labelled bar is muted (no quiet start) |
+| 18 | BINANCE:ETHUSDT 1H | yes | **muted** (yes) | no | 3 | 3 | 2 | 2 | muted: no quiet start; the breakout comes 6 bars late |
+| 19 | BINANCE:LINKUSDT 4H | **no** (yes) | **no** (yes) | - | 3 | 3 | 3 | 4 | lost: at most one tap at each edge |
+| 20 | CBOT:ZC1! 5m | no | no | no | 0 | 0 | 0 | 0 | no range forms after the impulse |
+| 21 | OANDA:HK33HKD 15m | yes | yes | yes | 1 | 1 | 1 | 2 |  |
+| 22 | OANDA:GBPAUD 4H | yes | yes | yes | 2 | 1 | 1 | 1 |  |
+| 23 | NYSE:KO 1H | yes | yes | yes | 4 | 4 | 2 | 3 |  |
+| 24 | BINANCE:ADAUSDT 15m | yes | yes | - | 1 | 1 | 1 | 2 |  |
+| 25 | OANDA:ESPIXEUR 5m | **yes** (no) | **yes** (no) | - | 3 | 4 | 4 | 4 | the range starts 1 bar early; in 1.2.0 it started 5 bars late and did not count (it formed 2 bars sooner) |
+| 26 | OANDA:EURCAD 1H | yes | yes | yes | 5 | 1 | 1 | 2 |  |
+| 27 | BINANCE:BNBUSDT 1H | **yes** (no) | **yes** (no) | **yes** (no) | 3 | 2 | 0 | 0 | the range starts 1 bar early; in 1.2.0 an older range covered it |
+| 28 | OANDA:US2000USD 4H | yes | yes | no | 2 | 2 | 2 | 2 | the breakout alert comes 4 bars late |
+| 29 | ICEUS:KC1! 5m | yes | **muted** (yes) | **muted** (yes) | 0 | 0 | 0 | 0 | muted: no quiet start |
+| 30 | OANDA:UK100GBP 5m | yes | yes | yes | 2 | 2 | 2 | 2 |  |
+| 31 | OANDA:JP225USD 15m | yes | yes | - | 1 | 0 | 0 | 0 | forms 28 bars later than in 1.2.0, because the second tap at one edge comes late |
+| 32 | NASDAQ:AMD 1H | **no** (yes) | **no** (yes) | **no** (yes) | 3 | 0 | 0 | 0 | lost: one tap at each edge up to the breakout |
+| 33 | NYMEX:PL1! 4H | yes | yes | - | 5 | 5 | 5 | 5 |  |
+| 34 | OANDA:USDNOK 1H | yes | yes | yes | 1 | 1 | 0 | 0 |  |
+| 35 | NYSE:CAT 4H | yes | yes | yes | 4 | 4 | 4 | 5 | the range starts 1 bar early (1.2.0: 2 bars late); a first breakout upwards fails |
+| 36 | NASDAQ:AMZN 5m | yes | yes | no | 3 | 3 | 2 | 3 | a first breakout fails, the second comes 7 bars too early |
+| 37 | BINANCE:XRPUSDT 1D | yes | yes | - | 6 | 2 | 2 | 3 |  |
+| 38 | BINANCE:ETCUSDT 4H | yes | yes | - | 4 | 4 | 4 | 6 |  |
+| 39 | BINANCE:DOGEUSDT 1D | yes | yes | yes | 1 | 1 | 0 | 0 |  |
+| 40 | ICEUS:SB1! 15m | **no** (yes) | no | no | 1 | 1 | 0 | 0 | lost: no tap at the second edge while the pullback is below 40% |
+
+| Total | 1.2.0 | 1.3.0, filter off | 1.3.0, defaults | Target |
+|---|---|---|---|---|
+| Ranges drawn | 34 of 40 (85%) | 31 of 40 (78%) | 31 of 40 (78%) | at least 80% |
+| Ranges announced | 33 of 40 (83%) | 31 of 40 (78%) | 27 of 40 (68%) | |
+| Breakouts signalled | 18 of 30 (60%) | 16 of 30 (53%) | 14 of 30 (47%) | at least 80% |
+| Extra alerts per case | 2.3 (92 in total; 114 with failed breakouts) | 1.9 (74 in total; 91 with failed breakouts) | 1.5 (60 in total; 76 with failed breakouts) | at most 1 |
+
+- **What changed:** a range now needs at least 2 taps on one side and 1 on the other, and a pullback of at most 40% (§3.11). The test of the Core height with the earlier start, also new in 1.3, changes none of the 40 cases. Five ranges are lost (cases 9, 10, 19, 32 and 40), and with them the breakouts of cases 9, 10 and 32. Two ranges are new (cases 25 and 27), and so is the breakout of case 27. The extra alerts fall by a fifth, or by a third with the default filter.
+- **What the filter mutes:** the ranges of cases 5, 13, 18 and 29 and the breakouts of cases 13 and 29. Their impulses did not start from a quiet phase (§3.12).
+- **The target for ranges is missed by one:** the rules draw 31 of 40 ranges, and 32 would be 80%. The rules follow the owner's definition of a range (§12.7, D37), which some of the older labels do not meet.
 
 ## Results of version 1.2.0, all rounds
 

@@ -22,15 +22,27 @@ float FVR_TAU             = 0.25    // buffer in units of V or V_r (§1.2)
 float FVR_RESTART         = 0.75    // a close this many V beyond X restarts a candidate (§3.2)
 int   FVR_IMPULSE_WINDOW  = 8       // longest impulse window in bars (§2.1)
 float FVR_IMPULSE_EFF     = 0.6     // minimum efficiency ratio of an impulse window (§2.1)
-int   FVR_LEG_WINDOW      = 24      // longest move measured for the strength after a quiet exit, in bars (§4.4)
+int   FVR_LEG_WINDOW      = 24      // longest move measured for the strength of an impulse, in bars (§3.12, §4.4)
 float FVR_LEG_MIN         = 1.0     // a range after a quiet exit needs at least this strength (§4.4)
 int   FVR_BACK_GAP        = 3       // bars in a row outside the zone that the earlier start skips (§3.10)
 int   FVR_BACK_BARS       = 150     // the earlier start looks back at most this many bars (§3.10)
+float FVR_PULL_MAX        = 0.40    // a range forms only if it has given back at most this share of its impulse (§3.11)
+int   FVR_TAPS_MORE       = 2       // taps a range needs to form, on the side with more of them (§3.11)
+int   FVR_TAPS_LESS       = 1       // taps a range needs to form, on the other side (§3.11)
+int   FVR_LACK_BEFORE     = 3       // the impulse of a range ends at most 3 bars before its first bar ... (§3.12)
+int   FVR_LACK_AFTER      = 1       // ... and at most 1 bar after it
+int   FVR_QUIET_BARS      = 10      // the start of an impulse is judged by the 10 bars up to it ... (§3.12)
+int   FVR_QUIET_WINDOW    = 100     // ... against the 100 bars before it ...
+float FVR_QUIET_FLAT      = 0.6     // ... or by the span of their closes, at most this share of the impulse
+float FVR_LACK_EPS        = 1e-9    // relative tolerance of the tests of §3.12, so that rounding decides no tie
+int   FVR_LACK_SIZE       = 1       // impulse flag (§3.12): the impulse is below full strength
+int   FVR_LACK_QUIET      = 2       // impulse flag (§3.12): the impulse did not start from a quiet phase
 int   FVR_BK_SIZE         = 6       // floats per bar in the bar store: open time, open, high, low, close, TR
+int   FVR_BK_BARS         = 300     // bars in the bar store; §3.12 looks back at most 277 bars
 float FVR_CANCEL          = 0.55    // retracement share that cancels an impulse or candidate (§3.2)
 float FVR_FORM_EFF        = 0.5     // highest candidate efficiency that can form (§3.2)
 int   FVR_MIN_CROSS       = 2       // midline crossings needed to form (§3.2)
-float FVR_MIN_CORE_TICKS  = 2.0     // a Core must be at least 2 ticks tall to form (§3.2)
+float FVR_MIN_CORE_TICKS  = 2.0     // a Core must be at least 2 ticks tall to form (§3.2, §3.11)
 int   FVR_CAND_TIMEOUT    = 4       // a candidate times out after 4M bars (§3.2)
 float FVR_COV_SHARE       = 0.25    // coverage share of the Core threshold (§3.3)
 float FVR_PEAK_FACTOR     = 0.5     // peak factor of the Core threshold (§3.3)
@@ -100,9 +112,9 @@ int FVR_REL_TESTED   = 1
 int FVR_REL_ACCEPTED = 2
 int FVR_REL_CONSUMED = 3
 
-// State array layout (§7.3): a 12-float header, 28 floats per range record, one reserved float, then the tap points.
+// State array layout (§7.3): a 12-float header, 29 floats per range record, one reserved float, then the tap points.
 int FVR_HEADER_SIZE = 12
-int FVR_RECORD_SIZE = 28
+int FVR_RECORD_SIZE = 29
 // Record layout (§7.3): offsets within one record.
 int FVR_RC_KEY    = 0
 int FVR_RC_END    = 1
@@ -132,6 +144,7 @@ int FVR_RC_ETOP   = 24
 int FVR_RC_TAPS_T = 25
 int FVR_RC_TAPS_B = 26
 int FVR_RC_REENTRY = 27
+int FVR_RC_LACK   = 28   // the impulse flags (§3.12): what the range's impulse lacks
 // Tap state layout (§3.7): 10 floats, each position + 0 for the bottom side and + 1 for the top side.
 int FVR_TP_EDGE  = 0    // tap envelope edge
 int FVR_TP_COUNT = 2    // tap count
@@ -142,7 +155,7 @@ int FVR_TP_LAST  = 10   // zone taps only (12 floats): the index of the side's l
 // Tap point (§3.7): side (+1 top, -1 bottom), the open time and the close of the bar with the tap's most extreme
 // close, and that bar's high (top) or low (bottom).
 int FVR_PT_SIZE = 4
-// Debug vector (field 31) positions.
+// Debug vector (field 32) positions.
 int FVR_DBG_COUNTED   = 0
 int FVR_DBG_CNT       = 1
 int FVR_DBG_TR        = 2
@@ -384,6 +397,67 @@ fvrImpulseScan(array<float> cw, float u, float k, float eff) =>
                 origin := cn
     [dir, nStar, origin]
 
+// @function What the impulse of a range lacks (concept §3.12). The impulse is the strongest move into the range: of
+// all moves in the direction d over 1 to FVR_LEG_WINDOW closes that end from FVR_LACK_BEFORE bars before to
+// FVR_LACK_AFTER bars after the range's first bar, reach FVR_IMPULSE_EFF of their path and end at their most extreme
+// close, the one with the largest strength. The strength is the move divided by V and by the size factor an impulse of
+// that length needs (§2.1), so 1 is full strength. Of equally strong moves the first one counts: the earliest end, then
+// the shortest move. A tie passes every test.
+// @param bk The bar store: FVR_BK_SIZE floats per bar, slot bar idx at place idx % FVR_BK_BARS. It is only read.
+// @param first The slot bar index of the range's first bar.
+// @param d The direction of the impulse: 1 up, -1 down.
+// @param v The unit V on the bar on which the range forms.
+// @param k The impulse size K.
+// @returns A sum of flags; 0 if nothing is missing or there is no such move. FVR_LACK_SIZE: the strength is below 1.
+// FVR_LACK_QUIET: the move did not start from a quiet phase. A start is quiet if the FVR_QUIET_BARS bars up to it have
+// on average at most the true range of the FVR_QUIET_WINDOW bars before it, or if the closes from FVR_QUIET_BARS bars
+// before the start up to it span at most FVR_QUIET_FLAT of the move. A start too early to be compared counts as quiet.
+// The store holds counted bars only, so near the first of them the result can differ from a run with more history.
+fvrImpulseLack(array<float> bk, int first, int d, float v, float k) =>
+    float best = na
+    float size = na
+    int start = na
+    for e = math.max(1, first - FVR_LACK_BEFORE) to first + FVR_LACK_AFTER
+        float cEnd = array.get(bk, (e % FVR_BK_BARS) * FVR_BK_SIZE + 4)
+        float newer = cEnd
+        float path = 0.0
+        float extreme = na
+        for n = 1 to math.min(FVR_LEG_WINDOW, e)
+            float cn = array.get(bk, ((e - n) % FVR_BK_BARS) * FVR_BK_SIZE + 4)
+            path += math.abs(newer - cn)
+            newer := cn
+            extreme := n == 1 ? d * cn : math.max(extreme, d * cn)
+            float move = d * (cEnd - cn)
+            if move > 0 and d * cEnd >= extreme and move >= FVR_IMPULSE_EFF * path * (1 - FVR_LACK_EPS)
+                float strength = move / v / math.max(k, 2.0 * k / 3.0 * math.sqrt(n))
+                if na(best) or strength > best * (1 + FVR_LACK_EPS)
+                    best := strength
+                    size := move
+                    start := e - n
+    int lack = 0
+    if not na(best)
+        if best < 1 - FVR_LACK_EPS
+            lack += FVR_LACK_SIZE
+        // The true range of the first of the 100 bars needs the close before it.
+        if start > FVR_QUIET_WINDOW
+            float sumNear = 0.0
+            for i = start - FVR_QUIET_BARS + 1 to start
+                sumNear += array.get(bk, (i % FVR_BK_BARS) * FVR_BK_SIZE + 5)
+            float sumBefore = 0.0
+            for i = start - FVR_QUIET_WINDOW to start - 1
+                sumBefore += array.get(bk, (i % FVR_BK_BARS) * FVR_BK_SIZE + 5)
+            float hi = na
+            float lo = na
+            for i = start - FVR_QUIET_BARS to start
+                float ci = array.get(bk, (i % FVR_BK_BARS) * FVR_BK_SIZE + 4)
+                hi := na(hi) ? ci : math.max(hi, ci)
+                lo := na(lo) ? ci : math.min(lo, ci)
+            bool calm = sumNear / FVR_QUIET_BARS <= sumBefore / FVR_QUIET_WINDOW * (1 + FVR_LACK_EPS)
+            bool flat = hi - lo <= FVR_QUIET_FLAT * size * (1 + FVR_LACK_EPS)
+            if not calm and not flat
+                lack += FVR_LACK_QUIET
+    lack
+
 // @function Picks the active edge for the Boundaries setting (concept §1.1).
 // @param bounds FVR_BD_CORE, FVR_BD_FULL or FVR_BD_TAPS.
 // @param core The Core edge.
@@ -620,6 +694,128 @@ fvrZoneTaps(array<float> zt, array<float> pts, array<float> q, int from) =>
                     array.set(pts, at + 3, wick)
     nq
 
+// @function The first bar and the edges of the range that a candidate would form on the current bar (concept §3.10): the
+// range can start earlier than its candidate, at the first candidate of the same impulse. Going back from the bar before
+// the candidate, a bar joins if its close lies in the acceptance zone (concept §3.4) of the range as it has grown so far;
+// up to FVR_BACK_GAP bars in a row outside are skipped.
+// @param bk The bar store: FVR_BK_SIZE floats per bar, slot bar idx at place idx % FVR_BK_BARS. It is only read.
+// @param from The slot bar index of the impulse's first candidate that restarted; na if there is none.
+// @param start The slot bar index of the candidate's first bar.
+// @param idx The slot bar index of the current bar. The search goes back at most FVR_BACK_BARS bars from it.
+// @param vR The range unit V_r of the current bar.
+// @param bLo The lower body ends of the candidate's bars, sorted. Each bar that joins is added: changed in place.
+// @param bHi The upper body ends, sorted. Changed in place.
+// @param trs The true ranges, sorted. Changed in place.
+// @param sqL The lower body ends in the order of the bars. Changed in place.
+// @param sqH The upper body ends in the order of the bars. Changed in place.
+// @param cb The bottom edge of the candidate's Core.
+// @param ct The top edge of the candidate's Core.
+// @param fb The bottom edge of the candidate's Full.
+// @param ft The top edge of the candidate's Full.
+// @returns [first, n, cb, ct, fb, ft]: the slot bar index of the range's first bar, the number of bars that joined
+// before the candidate, and the edges of Core and Full with these bars.
+fvrFormStart(array<float> bk, int from, int start, int idx, float vR, array<float> bLo, array<float> bHi, array<float> trs, array<float> sqL, array<float> sqH, float cb, float ct, float fb, float ft) =>
+    float nCB = cb
+    float nCT = ct
+    float nFB = fb
+    float nFT = ft
+    int first = start
+    int n = 0
+    if not na(from) and from < start
+        int jMin = math.max(from, idx - FVR_BACK_BARS)
+        int outN = 0
+        int j = start - 1
+        while j >= jMin
+            int p = (j % FVR_BK_BARS) * FVR_BK_SIZE
+            float bc = array.get(bk, p + 4)
+            bool inZone = math.max(nFB - FVR_TAU * vR, nCB - FVR_ZONE_CORE * vR) <= bc and bc <= math.min(nFT + FVR_TAU * vR, nCT + FVR_ZONE_CORE * vR)
+            if inZone
+                float bo = array.get(bk, p + 1)
+                first := j
+                outN := 0
+                n += 1
+                fvrSortedInsert(bLo, math.min(bo, bc))
+                fvrSortedInsert(bHi, math.max(bo, bc))
+                fvrSortedInsert(trs, array.get(bk, p + 5))
+                array.unshift(sqL, math.min(bo, bc))
+                array.unshift(sqH, math.max(bo, bc))
+                [bcb, bct, bpk] = fvrCoverageCore(bLo, bHi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
+                nCB := bcb
+                nCT := bct
+                nFB := math.min(nFB, array.get(bk, p + 3))
+                nFT := math.max(nFT, array.get(bk, p + 2))
+            else
+                outN += 1
+                if outN > FVR_BACK_GAP
+                    break
+            j -= 1
+    [first, n, nCB, nCT, nFB, nFT]
+
+// @function The closes that a range would have if it formed on the current bar (concept §3.11): every bar from its first
+// bar up to the candidate, skipped ones included, and then the candidate's own bars.
+// @param bk The bar store: FVR_BK_SIZE floats per bar, slot bar idx at place idx % FVR_BK_BARS. It is only read.
+// @param first The slot bar index of the range's first bar (fvrFormStart).
+// @param start The slot bar index of the candidate's first bar.
+// @param kTm The open times of the candidate's bars. It is only read, like the next three arrays.
+// @param kCl The closes of the candidate's bars.
+// @param kHh The highs of the candidate's bars.
+// @param kLl The lows of the candidate's bars.
+// @returns A new array: open time, close, high and low per bar (FVR_PT_SIZE floats).
+fvrFormCloses(array<float> bk, int first, int start, array<float> kTm, array<float> kCl, array<float> kHh, array<float> kLl) =>
+    array<float> q = array.new<float>()
+    if first < start
+        for i = first to start - 1
+            int p = (i % FVR_BK_BARS) * FVR_BK_SIZE
+            array.push(q, array.get(bk, p))
+            array.push(q, array.get(bk, p + 4))
+            array.push(q, array.get(bk, p + 2))
+            array.push(q, array.get(bk, p + 3))
+    for i = 0 to array.size(kCl) - 1
+        array.push(q, array.get(kTm, i))
+        array.push(q, array.get(kCl, i))
+        array.push(q, array.get(kHh, i))
+        array.push(q, array.get(kLl, i))
+    q
+
+// @function The completed taps that a range would have if it formed on the current bar (concept §3.11): its closes are
+// replayed to get the zone of its Core with the returned moves (concept §3.9), and the taps are counted at that zone
+// (concept §3.7). With "Boundaries" at Core this is the zone that would be drawn.
+// @param q The range's closes (fvrFormCloses). It is only read.
+// @param cb The bottom edge of the range's Core.
+// @param ct The top edge of the range's Core.
+// @param vR The range unit V_r of the current bar.
+// @returns [top, bottom]: the taps on each side.
+fvrFormTaps(array<float> q, float cb, float ct, float vR) =>
+    array<float> zr = array.new<float>(4, na)
+    float zB = na
+    float zT = na
+    int zSide = 0
+    int zN = 0
+    float zFar = na
+    int nq = array.size(q) / FVR_PT_SIZE
+    for i = 0 to nq - 1
+        [zb2, zt2, zs2, zn2, zf2, zo2] = fvrZoneClose(array.get(q, i * FVR_PT_SIZE + 1), cb, ct, vR, zr, zB, zT, zSide, zN, zFar, false)
+        zB := zb2
+        zT := zt2
+        zSide := zs2
+        zN := zn2
+        zFar := zf2
+    array<float> zt = array.new<float>(FVR_TP_LAST + 2, na)
+    array<float> pts = array.new<float>()
+    fvrTapReset(zt)
+    array.set(zt, FVR_TP_EDGE, na(zB) ? cb : math.min(cb, zB))
+    array.set(zt, FVR_TP_EDGE + 1, na(zT) ? ct : math.max(ct, zT))
+    fvrZoneTaps(zt, pts, q, 0)
+    [int(fvrTapTurns(zt, 1, 0)), int(fvrTapTurns(zt, 0, 0))]
+
+// @function Tests whether a range has the taps that it needs to form (concept §3.11) and to be announced (concept §8.2):
+// FVR_TAPS_MORE on one side and FVR_TAPS_LESS on the other.
+// @param top The taps on the top side.
+// @param bottom The taps on the bottom side.
+// @returns true if both numbers are reached.
+fvrTapsEnough(int top, int bottom) =>
+    math.max(top, bottom) >= FVR_TAPS_MORE and math.min(top, bottom) >= FVR_TAPS_LESS
+
 // @function Drops the tap points of ranges that are no longer in the ledger (concept §7.3).
 // @param ledTaps The tap points of the ended ranges: per entry the range's key and one tap point. Changed in place.
 // @param led The ledger, FVR_RECORD_SIZE floats per ended range. It is only read.
@@ -657,14 +853,15 @@ fvrTapPrune(array<float> ledTaps, array<float> led) =>
 // @param finalIdx The slot bar index of its end bar; na for the current range.
 // @param accIdx The slot bar index of its last acceptance event; na for the current range.
 // @param seen The sides seen since the end: 1 up, 2 down, 3 both.
+// @param lack What its impulse lacks (§3.12).
 // @param tp The tap state (layout FVR_TP_*): the tap envelope. It is only read.
 // @param zt The zone tap state: the tap counts. It is only read.
 // @param links The range's links: key and ov per link, larger ov first (§6.2). It is only read.
 // @returns The record, FVR_RECORD_SIZE floats.
-fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, array<float> tp, array<float> zt, array<float> links) =>
+fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int finalIdx, int accIdx, int seen, int lack, array<float> tp, array<float> zt, array<float> links) =>
     int nL = array.size(links)
     int outSide = rStatus == FVR_ST_PENDING ? rBoDir : seen == 1 ? 1 : seen == 2 ? -1 : 0
-    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), nL >= 2 ? array.get(links, 0) : na, nL >= 2 ? array.get(links, 1) : na, nL >= 4 ? array.get(links, 2) : na, nL >= 4 ? array.get(links, 3) : na, array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), fvrTapTurns(zt, 1, outSide), fvrTapTurns(zt, 0, outSide), float(na))
+    array.from(float(rKey), float(rEnd), float(na), float(rStatus), float(FVR_REL_UNTESTED), float(rDir), float(rBoDir), float(rBoKind), rCB, rCT, rFB, rFT, rVR, float(rN), float(rShift), float(finalIdx), float(accIdx), 0.0, float(seen), nL >= 2 ? array.get(links, 0) : na, nL >= 2 ? array.get(links, 1) : na, nL >= 4 ? array.get(links, 2) : na, nL >= 4 ? array.get(links, 3) : na, array.get(tp, FVR_TP_EDGE), array.get(tp, FVR_TP_EDGE + 1), fvrTapTurns(zt, 1, outSide), fvrTapTurns(zt, 0, outSide), float(na), float(lack))
 
 // @function Packs the state array of §7.3: the header, the current range while FORMING or PENDING, the ledger (oldest end
 // first), one reserved float and the tap points: their number, then per point the range's key and the point (the current
@@ -693,6 +890,7 @@ fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, fl
 // @param rVR The range unit V_r.
 // @param rN The joined bar count.
 // @param rShift The last shift code.
+// @param rLack What its impulse lacks (§3.12).
 // @param tp The tap state (layout FVR_TP_*). It is only read.
 // @param zt The zone tap state. It is only read.
 // @param links The current range's links: key and ov per link (§6.2). It is only read.
@@ -700,12 +898,12 @@ fvrRecord(int rKey, int rEnd, int rStatus, int rDir, int rBoDir, int rBoKind, fl
 // @param pts The tap points of the current range, FVR_PT_SIZE floats each. It is only read.
 // @param ledTaps The tap points of the ended ranges: per entry the range's key and one tap point. It is only read.
 // @returns The state array.
-fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, array<float> tp, array<float> zt, array<float> links, array<float> led, array<float> pts, array<float> ledTaps) =>
+fvrPackState(int version, int phase, int d, float x, float org, int kStart, int kEnd, float kLo, float kHi, int kN, int warm, int rStatus, int rKey, int rEnd, int rDir, int rBoDir, int rBoKind, float rCB, float rCT, float rFB, float rFT, float rVR, int rN, int rShift, int rLack, array<float> tp, array<float> zt, array<float> links, array<float> led, array<float> pts, array<float> ledTaps) =>
     bool hasRange = rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING
     int nLed = array.size(led) / FVR_RECORD_SIZE
     array<float> st = array.from(float(version), float(phase), float(d), x, org, float(kStart), float(kEnd), kLo, kHi, float(kN), float(warm), float((hasRange ? 1 : 0) + nLed))
     if hasRange
-        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, tp, zt, links))
+        array.concat(st, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, int(na), int(na), 0, rLack, tp, zt, links))
     array.concat(st, led)
     // One reserved float, always 0 (§7.3).
     array.push(st, 0.0)
@@ -884,8 +1082,9 @@ fvrPrune(array<float> led, int nKeep, int idx, int horizon) =>
 // @param exportAfter true for the native call (state after the bar), false for request sites (state after t-1).
 // @param exportAll Harness only: export the state after every bar.
 // @param reset Harness only: reinitialise all state on this bar.
-// @returns The 30 fields of §7.3 and the debug vector (field 31). On the bar a range ends, the range fields show that
-// range with its final status; from the next bar on they are empty, and the range is in the ledger.
+// @returns The 30 per-bar fields of §7.3, the state array (field 31) and the debug vector (field 32). On the bar a range
+// ends, the range fields show that range with its final status; from the next bar on they are empty, and the range is in
+// the ledger.
 fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, float k, int bounds, int startTime, float tick, float vFixed, int nKeep, int horizon, bool exportAfter, bool exportAll, bool reset) =>
     // State: var scalars and var arrays only (§11.5).
     var int cnt = 0
@@ -918,15 +1117,16 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Strength after a quiet exit (§4.4): the last FVR_LEG_WINDOW + 1 closes, newest last; the strength of the move up to
     // X in price units (fvrLegStrength); what started the cycle (0 an impulse or a breakout, 1 a quiet exit on the side
     // of the range's impulse, 2 a quiet exit against it); and the strength behind the current range or the range before,
-    // in units of V.
+    // in units of V. Then what the impulse of the current range lacks (§3.12).
     var array<float> clQ = array.new<float>()
     var float xLeg = 0.0
     var int xKind = 0
     var float rRoot = 0.0
-    // Earlier start (§3.10): the last FVR_BACK_BARS bars (FVR_BK_SIZE floats each, slot bar idx at place
-    // idx % FVR_BACK_BARS), the first bar of the first candidate of this impulse that restarted, and the first bar of the
-    // current candidate (slot bar indexes).
-    var array<float> bk = array.new<float>(FVR_BACK_BARS * FVR_BK_SIZE, na)
+    var int rLack = 0
+    // The bar store of the earlier start (§3.10) and the impulse flags (§3.12): the last FVR_BK_BARS bars (FVR_BK_SIZE
+    // floats each, slot bar idx at place idx % FVR_BK_BARS). Then the first bar of the first candidate of this impulse
+    // that restarted, and the first bar of the current candidate (slot bar indexes).
+    var array<float> bk = array.new<float>(FVR_BK_BARS * FVR_BK_SIZE, na)
     var int fcIdx = na
     var int csIdx = na
     // Current range
@@ -1045,6 +1245,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     var bool gDzBo = false
     var array<float> gDzRet = array.new<float>(4, na)
     var float gRoot = 0.0
+    var int gLack = 0
     var array<float> gQ = array.new<float>()
     var array<float> gZTp = array.new<float>()
     var int gQDone = 0
@@ -1111,6 +1312,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         xLeg := 0.0
         xKind := 0
         rRoot := 0.0
+        rLack := 0
         array.fill(bk, na)
         fcIdx := na
         csIdx := na
@@ -1138,7 +1340,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     // Request sites export the state after t-1, packed before this bar is processed (§7.2).
     array<float> state = na
     if not exportAfter and barstate.islast
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, zTp, rLinks, led, rTaps, ledTaps)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, rLack, tp, zTp, rLinks, led, rTaps, ledTaps)
 
     int ev = 0
     int shift = 0
@@ -1280,6 +1482,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 dzBo := gDzBo
                 dzRet := array.copy(gDzRet)
                 rRoot := gRoot
+                rLack := gLack
                 zTp := array.copy(gZTp)
                 rQ := array.copy(gQ)
                 rQDone := gQDone
@@ -1509,7 +1712,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 fvrPushWindow(exWin, 0, 2 * m)
                 ev += fvrTapStep(tp, c, vRbar)
             else
-                // Rule 5: the bar joins, unless the Core would be empty or too thin (DISSOLVED, edges of t-1).
+                // Rule 5: the bar joins, unless the Core would be empty or miss the density floor (DISSOLVED, edges of t-1).
                 float bLo = math.min(o, c)
                 float bHi = math.max(o, c)
                 fvrSortedInsert(rBLo, bLo)
@@ -1648,19 +1851,55 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 bool legOk = xKind == 0 or legS >= FVR_LEG_MIN
                 // No range forms on the bar that confirms the breakout of the range before; that range enters
                 // the ledger at the end of this bar.
-                if kN >= m and erCand <= FVR_FORM_EFF and coreOk and legOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING and rStatus < FVR_ST_BROKEN
-                    // Rule 5: FORMING. The candidate's arrays become the range's arrays.
+                bool formOk = kN >= m and erCand <= FVR_FORM_EFF and coreOk and legOk and cross >= FVR_MIN_CROSS and rStatus != FVR_ST_PENDING and rStatus < FVR_ST_BROKEN
+                // Core height, pullback and taps (§3.11), tested on the range as it would form on this bar, with its earlier
+                // start (§3.10): the bars taken in have not narrowed its Core below the minimum, it has given back at most
+                // FVR_PULL_MAX of the impulse, measured at the Core edge on the side of the origin, and it has enough taps at
+                // the zone of its Core. A candidate that fails one of them stays a candidate: its next bars test it again.
+                array<float> fBLo = kBLo
+                array<float> fBHi = kBHi
+                array<float> fTr = kTr
+                array<float> fSqL = kSqL
+                array<float> fSqH = kSqH
+                array<float> fQ = kCl
+                int fSIdx = kSIdx
+                int fN = 0
+                float fCB = cb
+                float fCT = ct
+                float fFB = kLo
+                float fFT = kHi
+                if formOk
+                    fBLo := array.copy(kBLo)
+                    fBHi := array.copy(kBHi)
+                    fTr := array.copy(kTr)
+                    fSqL := array.copy(kSqL)
+                    fSqH := array.copy(kSqH)
+                    [fs0, fn0, fcb0, fct0, ffb0, fft0] = fvrFormStart(bk, fcIdx, kSIdx, idx, vRbar, fBLo, fBHi, fTr, fSqL, fSqH, cb, ct, kLo, kHi)
+                    fSIdx := fs0
+                    fN := fn0
+                    fCB := fcb0
+                    fCT := fct0
+                    fFB := ffb0
+                    fFT := fft0
+                    formOk := fCT - fCB >= FVR_MIN_CORE_TICKS * tick and d * (x - (d > 0 ? fCB : fCT)) <= FVR_PULL_MAX * math.abs(x - org)
+                    if formOk
+                        fQ := fvrFormCloses(bk, fSIdx, kSIdx, kTm, kCl, kHh, kLl)
+                        [fTapT, fTapB] = fvrFormTaps(fQ, fCB, fCT, vRbar)
+                        formOk := fvrTapsEnough(fTapT, fTapB)
+                if formOk
+                    // Rule 5: FORMING. The copies become the range's arrays.
                     phase := FVR_PH_FORMING
                     ev += FVR_EV_FORMING
-                    rKey := kStart
+                    rKey := fN > 0 ? int(array.get(bk, (fSIdx % FVR_BK_BARS) * FVR_BK_SIZE)) : kStart
                     rRoot := legS
+                    rLack := fvrImpulseLack(bk, fSIdx, d, v, k)
                     rStatus := FVR_ST_FORMING
                     rDir := d
                     rBoDir := 0
                     rBoKind := 0
-                    rN := kN
-                    rNForm := kN
-                    rSIdx := kSIdx
+                    rN := kN + fN
+                    rNForm := rN
+                    rSIdx := fSIdx
                     rLastIdx := idx
                     rLastC := c
                     rEnd := kEnd
@@ -1672,23 +1911,19 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     mvFar := na
                     mvWick := na
                     array.fill(rRet, na)
-                    rCB := cb
-                    rCT := ct
-                    rFB := kLo
-                    rFT := kHi
+                    rCB := fCB
+                    rCT := fCT
+                    rFB := fFB
+                    rFT := fFT
                     rVR := vRbar
-                    rBLo := kBLo
-                    rBHi := kBHi
-                    rTr := kTr
-                    rSqL := kSqL
-                    rSqH := kSqH
-                    kBLo := array.new<float>()
-                    kBHi := array.new<float>()
-                    kTr := array.new<float>()
-                    kSqL := array.new<float>()
-                    kSqH := array.new<float>()
-                    // Taps (§3.7): the envelope starts as the forming Core, and the candidate's closes are replayed against
-                    // it. Only the forming bar's own taps are flagged on this bar.
+                    rBLo := fBLo
+                    rBHi := fBHi
+                    rTr := fTr
+                    rSqL := fSqL
+                    rSqH := fSqH
+                    // Taps (§3.7): the envelope starts as the Core of the candidate, and the candidate's closes are replayed
+                    // against it. Only the forming bar's own taps are flagged on this bar. With an earlier start the taps
+                    // stay, and the envelope widens to the range's Core.
                     fvrTapReset(tp)
                     array.clear(rTaps)
                     array.set(tp, FVR_TP_EDGE, cb)
@@ -1697,87 +1932,30 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                     for i = 0 to array.size(kCl) - 1
                         tapEv := fvrTapStep(tp, array.get(kCl, i), vRbar)
                     ev += tapEv
-                    // The candidate's closes become the range's closes for the drawn zone and its taps, which start anew
-                    // at the end of this bar.
-                    array.clear(rQ)
-                    for i = 0 to array.size(kCl) - 1
-                        array.push(rQ, array.get(kTm, i))
-                        array.push(rQ, array.get(kCl, i))
-                        array.push(rQ, array.get(kHh, i))
-                        array.push(rQ, array.get(kLl, i))
+                    if fN > 0
+                        fvrTapWiden(tp, rCB, rCT)
+                    // All closes from the range's first bar on are its closes for the drawn zone and its taps, which start
+                    // anew at the end of this bar.
+                    rQ := fQ
                     fvrTapReset(zTp)
                     rQDone := 0
                     dzKey := na
+                    kN := 0
+                    kStart := na
+                    kEnd := na
                     array.clear(kCl)
                     array.clear(kTm)
                     array.clear(kHh)
                     array.clear(kLl)
-                    kN := 0
-                    kStart := na
-                    kEnd := na
-                    rHistB := array.from(cb)
-                    rHistT := array.from(ct)
+                    array.clear(kBLo)
+                    array.clear(kBHi)
+                    array.clear(kTr)
+                    array.clear(kSqL)
+                    array.clear(kSqH)
+                    rHistB := array.from(rCB)
+                    rHistT := array.from(rCT)
                     array.clear(exWin)
                     array.clear(rLinks)
-                    // Earlier start (§3.10): from the bar before the candidate back to the first candidate of the same
-                    // impulse, a bar joins if its close lies in the acceptance zone (§3.4) of the range as it has grown so
-                    // far. Up to FVR_BACK_GAP bars in a row outside are skipped. The tap envelope widens to the new Core.
-                    // All closes from the new first bar on become the range's closes for the drawn zone and its taps.
-                    if not na(fcIdx) and fcIdx < rSIdx
-                        float bCB = rCB
-                        float bCT = rCT
-                        float bFB = rFB
-                        float bFT = rFT
-                        int bFirst = rSIdx
-                        int bMin = math.max(fcIdx, idx - FVR_BACK_BARS)
-                        int bOut = 0
-                        int bTake = na
-                        int bN = 0
-                        int j = bFirst - 1
-                        while j >= bMin
-                            int p = (j % FVR_BACK_BARS) * FVR_BK_SIZE
-                            float bc = array.get(bk, p + 4)
-                            bool inZone = math.max(bFB - FVR_TAU * rVR, bCB - FVR_ZONE_CORE * rVR) <= bc and bc <= math.min(bFT + FVR_TAU * rVR, bCT + FVR_ZONE_CORE * rVR)
-                            if inZone
-                                float bo = array.get(bk, p + 1)
-                                bTake := j
-                                bOut := 0
-                                bN += 1
-                                fvrSortedInsert(rBLo, math.min(bo, bc))
-                                fvrSortedInsert(rBHi, math.max(bo, bc))
-                                fvrSortedInsert(rTr, array.get(bk, p + 5))
-                                array.unshift(rSqL, math.min(bo, bc))
-                                array.unshift(rSqH, math.max(bo, bc))
-                                [bcb, bct, bpk] = fvrCoverageCore(rBLo, rBHi, FVR_COV_SHARE, FVR_PEAK_FACTOR)
-                                bCB := bcb
-                                bCT := bct
-                                bFB := math.min(bFB, array.get(bk, p + 3))
-                                bFT := math.max(bFT, array.get(bk, p + 2))
-                            else
-                                bOut += 1
-                                if bOut > FVR_BACK_GAP
-                                    break
-                            j -= 1
-                        if bN > 0
-                            rCB := bCB
-                            rCT := bCT
-                            rFB := bFB
-                            rFT := bFT
-                            rN += bN
-                            rNForm := rN
-                            rSIdx := bTake
-                            rKey := int(array.get(bk, (bTake % FVR_BACK_BARS) * FVR_BK_SIZE))
-                            rHistB := array.from(rCB)
-                            rHistT := array.from(rCT)
-                            fvrTapWiden(tp, rCB, rCT)
-                            array<float> preQ = array.new<float>()
-                            for i = bTake to bFirst - 1
-                                int p = (i % FVR_BACK_BARS) * FVR_BK_SIZE
-                                array.push(preQ, array.get(bk, p))
-                                array.push(preQ, array.get(bk, p + 4))
-                                array.push(preQ, array.get(bk, p + 2))
-                                array.push(preQ, array.get(bk, p + 3))
-                            rQ := array.concat(preQ, rQ)
                 else if kN >= FVR_CAND_TIMEOUT * m
                     // Rule 6: timeout.
                     phase := FVR_PH_IDLE
@@ -1799,9 +1977,9 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             ev += fvrOverlapStep(led, rLinks, bounds, fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE)), fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1)), tick, idx)
         // The drawn zone after this bar (§3.9), and the taps measured at it (§3.7). The zone is the range's active edges,
         // moved out from the second returned move on a side: a move with closes more than tau * V_r beyond the zone that
-        // closed inside again, with at most FVR_ZONE_BARS such closes or with a breakout. A new range first replays its
-        // closes up to the forming bar, with the edges and V_r of that bar. The taps are counted against the zone; when the
-        // zone has changed, all closes of the range are counted again.
+        // closed inside again, with at most FVR_ZONE_BARS such closes or with a breakout. A new range first replays all its
+        // closes, from its first bar on, with the edges and V_r of the forming bar. The taps are counted against the zone;
+        // when the zone has changed, all closes of the range are counted again.
         if live and (rStatus == FVR_ST_FORMING or rStatus == FVR_ST_PENDING)
             float aB = fvrPick(bounds, rCB, rFB, array.get(tp, FVR_TP_EDGE))
             float aT = fvrPick(bounds, rCT, rFT, array.get(tp, FVR_TP_EDGE + 1))
@@ -1854,7 +2032,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
             int side = rStatus == FVR_ST_BROKEN ? rBoDir : rStatus == FVR_ST_LEFT ? rExit : 0
             int seen = side > 0 ? 1 : side < 0 ? 2 : 0
             int accIdx = rStatus == FVR_ST_BROKEN ? rBoIdx : idx
-            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, tp, zTp, rLinks))
+            array.concat(led, fvrRecord(rKey, rEnd, rStatus, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, idx, accIdx, seen, rLack, tp, zTp, rLinks))
             int nPts = array.size(rTaps) / FVR_PT_SIZE
             if nPts > 0
                 for j = 0 to nPts - 1
@@ -1912,6 +2090,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
                 gDzBo := dzBo
                 gDzRet := array.copy(dzRet)
                 gRoot := rRoot
+                gLack := rLack
                 gQ := array.copy(rQ)
                 gZTp := array.copy(zTp)
                 gQDone := rQDone
@@ -1949,8 +2128,8 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         array.push(trWin, tr)
         if array.size(trWin) > FVR_V_MAX_BARS
             array.shift(trWin)
-        // The bar store of the earlier start (§3.10). Bar t is written last, so the engine sees only bars before t.
-        int bp = (cnt % FVR_BACK_BARS) * FVR_BK_SIZE
+        // The bar store (§3.10, §3.12). Bar t is written last, so the engine sees only bars before t.
+        int bp = (cnt % FVR_BK_BARS) * FVR_BK_SIZE
         array.set(bk, bp, float(tOpen))
         array.set(bk, bp + 1, o)
         array.set(bk, bp + 2, h)
@@ -1961,7 +2140,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
         lastT := tOpen
     // The native call exports the state after this bar (§7.2); the harness can export it after every bar.
     if exportAfter and barstate.isconfirmed and (barstate.islast or barstate.islastconfirmedhistory) or exportAll
-        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, tp, zTp, rLinks, led, rTaps, ledTaps)
+        state := fvrPackState(lastT, phase, d, x, org, kStart, kEnd, kLo, kHi, kN, warm, rStatus, rKey, rEnd, rDir, rBoDir, rBoKind, rCB, rCT, rFB, rFT, rVR, rN, rShift, rLack, tp, zTp, rLinks, led, rTaps, ledTaps)
 
     bool hasRange = rStatus != FVR_ST_NONE
     array<float> dbg = array.from(counted ? 1.0 : 0.0, float(cnt), tr, v, float(sDir), float(sN), sOrigin, vRbar, zLo, zHi, erCand, float(cross), retr, float(kN), float(kStart), kCB, kCT, rRec)
@@ -1976,7 +2155,7 @@ fvrEngine(float o, float h, float l, float c, int tOpen, int tClose, int m, floa
     bool hasLink = hasRange and array.size(rLinks) > 0
     int linkKey = hasLink ? int(array.get(rLinks, 0)) : int(na)
     float linkOv = hasLink ? array.get(rLinks, 1) : na
-    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, linkKey, linkOv, warm, outTB, outTT, tapsT, tapsB, zoneOutB, zoneOutT, state, dbg]
+    [tOpen, tClose, c, phase, d, x, org, ev, shift, rKey, rStatus, rDir, rBoDir, rBoKind, hasRange ? rCB : na, hasRange ? rCT : na, hasRange ? rFB : na, hasRange ? rFT : na, hasRange ? rVR : na, rN, linkKey, linkOv, warm, outTB, outTT, tapsT, tapsB, zoneOutB, zoneOutT, hasRange ? rLack : 0, state, dbg]
 
 // ==== ENGINE END ====
 
@@ -2052,12 +2231,12 @@ suiteBar(int kind) =>
 [n3o, n3h, n3l, n3c, n3Reset, n3Side, n3Done] = suiteBar(3)
 
 // ---- Engines under test: Core mode, then Taps mode ----
-[c1T, c1Tc, c1C, c1Ph, c1D, c1X, c1O, c1Ev, c1Sh, c1Key, c1St, c1RDir, c1BoDir, c1BoKind, c1CB, c1CT, c1FB, c1FT, c1VR, c1N, c1Lk, c1Lo, c1Warm, c1EB, c1ET, c1TT, c1TB, c1ZB, c1ZT, c1State, c1Dbg] = fvrEngine(n1o, n1h, n1l, n1c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n1Reset)
-[c2T, c2Tc, c2C, c2Ph, c2D, c2X, c2O, c2Ev, c2Sh, c2Key, c2St, c2RDir, c2BoDir, c2BoKind, c2CB, c2CT, c2FB, c2FT, c2VR, c2N, c2Lk, c2Lo, c2Warm, c2EB, c2ET, c2TT, c2TB, c2ZB, c2ZT, c2State, c2Dbg] = fvrEngine(n2o, n2h, n2l, n2c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n2Reset)
-[c3T, c3Tc, c3C, c3Ph, c3D, c3X, c3O, c3Ev, c3Sh, c3Key, c3St, c3RDir, c3BoDir, c3BoKind, c3CB, c3CT, c3FB, c3FT, c3VR, c3N, c3Lk, c3Lo, c3Warm, c3EB, c3ET, c3TT, c3TB, c3ZB, c3ZT, c3State, c3Dbg] = fvrEngine(n3o, n3h, n3l, n3c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n3Reset)
-[t1T, t1Tc, t1C, t1Ph, t1D, t1X, t1O, t1Ev, t1Sh, t1Key, t1St, t1RDir, t1BoDir, t1BoKind, t1CB, t1CT, t1FB, t1FT, t1VR, t1N, t1Lk, t1Lo, t1Warm, t1EB, t1ET, t1TT, t1TB, t1ZB, t1ZT, t1State, t1Dbg] = fvrEngine(n1o, n1h, n1l, n1c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n1Reset)
-[t2T, t2Tc, t2C, t2Ph, t2D, t2X, t2O, t2Ev, t2Sh, t2Key, t2St, t2RDir, t2BoDir, t2BoKind, t2CB, t2CT, t2FB, t2FT, t2VR, t2N, t2Lk, t2Lo, t2Warm, t2EB, t2ET, t2TT, t2TB, t2ZB, t2ZT, t2State, t2Dbg] = fvrEngine(n2o, n2h, n2l, n2c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n2Reset)
-[t3T, t3Tc, t3C, t3Ph, t3D, t3X, t3O, t3Ev, t3Sh, t3Key, t3St, t3RDir, t3BoDir, t3BoKind, t3CB, t3CT, t3FB, t3FT, t3VR, t3N, t3Lk, t3Lo, t3Warm, t3EB, t3ET, t3TT, t3TB, t3ZB, t3ZT, t3State, t3Dbg] = fvrEngine(n3o, n3h, n3l, n3c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n3Reset)
+[c1T, c1Tc, c1C, c1Ph, c1D, c1X, c1O, c1Ev, c1Sh, c1Key, c1St, c1RDir, c1BoDir, c1BoKind, c1CB, c1CT, c1FB, c1FT, c1VR, c1N, c1Lk, c1Lo, c1Warm, c1EB, c1ET, c1TT, c1TB, c1ZB, c1ZT, c1Lack, c1State, c1Dbg] = fvrEngine(n1o, n1h, n1l, n1c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n1Reset)
+[c2T, c2Tc, c2C, c2Ph, c2D, c2X, c2O, c2Ev, c2Sh, c2Key, c2St, c2RDir, c2BoDir, c2BoKind, c2CB, c2CT, c2FB, c2FT, c2VR, c2N, c2Lk, c2Lo, c2Warm, c2EB, c2ET, c2TT, c2TB, c2ZB, c2ZT, c2Lack, c2State, c2Dbg] = fvrEngine(n2o, n2h, n2l, n2c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n2Reset)
+[c3T, c3Tc, c3C, c3Ph, c3D, c3X, c3O, c3Ev, c3Sh, c3Key, c3St, c3RDir, c3BoDir, c3BoKind, c3CB, c3CT, c3FB, c3FT, c3VR, c3N, c3Lk, c3Lo, c3Warm, c3EB, c3ET, c3TT, c3TB, c3ZB, c3ZT, c3Lack, c3State, c3Dbg] = fvrEngine(n3o, n3h, n3l, n3c, time, time_close, iM, iK, FVR_BD_CORE, 0, iTick, iVFixed, 10, 500, true, true, n3Reset)
+[t1T, t1Tc, t1C, t1Ph, t1D, t1X, t1O, t1Ev, t1Sh, t1Key, t1St, t1RDir, t1BoDir, t1BoKind, t1CB, t1CT, t1FB, t1FT, t1VR, t1N, t1Lk, t1Lo, t1Warm, t1EB, t1ET, t1TT, t1TB, t1ZB, t1ZT, t1Lack, t1State, t1Dbg] = fvrEngine(n1o, n1h, n1l, n1c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n1Reset)
+[t2T, t2Tc, t2C, t2Ph, t2D, t2X, t2O, t2Ev, t2Sh, t2Key, t2St, t2RDir, t2BoDir, t2BoKind, t2CB, t2CT, t2FB, t2FT, t2VR, t2N, t2Lk, t2Lo, t2Warm, t2EB, t2ET, t2TT, t2TB, t2ZB, t2ZT, t2Lack, t2State, t2Dbg] = fvrEngine(n2o, n2h, n2l, n2c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n2Reset)
+[t3T, t3Tc, t3C, t3Ph, t3D, t3X, t3O, t3Ev, t3Sh, t3Key, t3St, t3RDir, t3BoDir, t3BoKind, t3CB, t3CT, t3FB, t3FT, t3VR, t3N, t3Lk, t3Lo, t3Warm, t3EB, t3ET, t3TT, t3TB, t3ZB, t3ZT, t3Lack, t3State, t3Dbg] = fvrEngine(n3o, n3h, n3l, n3c, time, time_close, iM, iK, FVR_BD_TAPS, 0, iTick, iVFixed, 10, 500, true, true, n3Reset)
 
 // ---- Tally: events per suite, true ranges, checksum ----
 // @function One step of a checksum: multiply by 31, add the value in thousandths, keep the rest modulo 1,000,000,007.
@@ -2082,12 +2261,12 @@ var array<string> SUITES = array.from("N1 choppy", "N2 persistent", "N3 fat tail
 // Expected rates per 100 sideways bars: median TR | FORMING | BREAKOUT | FAILED | LEFT | alerts | bars in a range | MOVED |
 // REOPEN, and the checksums.
 var array<string> X_RATES = array.from("65.3 | 0.33 | 0.31 | 0.31 | 0.00 | 0.96 | 98% | 1.70 | 0.00",
-     "67.2 | 0.61 | 0.76 | 0.48 | 0.16 | 1.84 | 69% | 2.19 | 0.07",
-     "60.7 | 0.99 | 1.13 | 0.43 | 0.22 | 2.56 | 48% | 1.19 | 0.09",
-     "65.3 | 0.33 | 0.18 | 0.18 | 0.00 | 0.69 | 98% | 0.23 | 0.00",
-     "67.2 | 0.58 | 0.68 | 0.40 | 0.14 | 1.66 | 76% | 1.80 | 0.08",
-     "60.7 | 0.92 | 1.01 | 0.38 | 0.21 | 2.31 | 54% | 1.12 | 0.10")
-var array<float> X_SUM = array.from(67603215.0, 341882417.0, 857724528.0, 714668286.0, 591187798.0, 489687129.0)
+     "67.2 | 0.43 | 0.57 | 0.37 | 0.10 | 1.37 | 54% | 1.66 | 0.06",
+     "60.7 | 0.60 | 0.78 | 0.38 | 0.16 | 1.76 | 39% | 1.02 | 0.03",
+     "65.3 | 0.33 | 0.22 | 0.22 | 0.00 | 0.78 | 98% | 0.42 | 0.00",
+     "67.2 | 0.46 | 0.56 | 0.33 | 0.11 | 1.34 | 59% | 1.47 | 0.08",
+     "60.7 | 0.58 | 0.70 | 0.34 | 0.17 | 1.62 | 44% | 0.91 | 0.04")
+var array<float> X_SUM = array.from(942641070.0, 729559267.0, 934325118.0, 514242185.0, 380246798.0, 378282094.0)
 // Per suite: sideways bars, FORMING, BREAKOUT, FAILED, LEFT, MOVED, REOPEN, bars in a range, checksum.
 int NF = 9
 var array<float> counts = array.new<float>(6 * NF, 0.0)
@@ -2120,13 +2299,14 @@ add(int i, int f, float x) =>
 // @param tB The bottom tap count.
 // @param zB The drawn zone's bottom level.
 // @param zT The drawn zone's top level.
+// @param lack The impulse flags (concept §3.12).
 // @param state The state array.
 // @param dbg The debug vector.
-tally(int i, float c, bool side, int ev, int ph, int st, int n, float cB, float cT, float fB, float fT, float eB, float eT, int tT, int tB, float zB, float zT, array<float> state, array<float> dbg) =>
+tally(int i, float c, bool side, int ev, int ph, int st, int n, float cB, float cT, float fB, float fT, float eB, float eT, int tT, int tB, float zB, float zT, int lack, array<float> state, array<float> dbg) =>
     if not na(c)
         bool cur = st == FVR_ST_FORMING or st == FVR_ST_PENDING
         float nLed = array.get(state, 11) - (cur ? 1 : 0)
-        array.set(counts, i * NF + 8, hashAll(array.get(counts, i * NF + 8), array.from(float(ev), float(ph), float(st), st == FVR_ST_NONE ? 0.0 : n, cB, cT, fB, fT, eB, eT, float(tT), float(tB), zB, zT, nLed)))
+        array.set(counts, i * NF + 8, hashAll(array.get(counts, i * NF + 8), array.from(float(ev), float(ph), float(st), st == FVR_ST_NONE ? 0.0 : n, cB, cT, fB, fT, eB, eT, float(tT), float(tB), zB, zT, float(lack), nLed)))
         if side
             add(i, 0, 1)
             add(i, 1, fvrHasFlag(ev, FVR_EV_FORMING) ? 1 : 0)
@@ -2140,12 +2320,12 @@ tally(int i, float c, bool side, int ev, int ph, int st, int n, float cB, float 
                 array.push(i == 0 ? tr1 : i == 1 ? tr2 : tr3, array.get(dbg, FVR_DBG_TR))
 
 if barstate.isconfirmed
-    tally(0, n1c, n1Side, c1Ev, c1Ph, c1St, c1N, c1CB, c1CT, c1FB, c1FT, c1EB, c1ET, c1TT, c1TB, c1ZB, c1ZT, c1State, c1Dbg)
-    tally(1, n2c, n2Side, c2Ev, c2Ph, c2St, c2N, c2CB, c2CT, c2FB, c2FT, c2EB, c2ET, c2TT, c2TB, c2ZB, c2ZT, c2State, c2Dbg)
-    tally(2, n3c, n3Side, c3Ev, c3Ph, c3St, c3N, c3CB, c3CT, c3FB, c3FT, c3EB, c3ET, c3TT, c3TB, c3ZB, c3ZT, c3State, c3Dbg)
-    tally(3, n1c, n1Side, t1Ev, t1Ph, t1St, t1N, t1CB, t1CT, t1FB, t1FT, t1EB, t1ET, t1TT, t1TB, t1ZB, t1ZT, t1State, t1Dbg)
-    tally(4, n2c, n2Side, t2Ev, t2Ph, t2St, t2N, t2CB, t2CT, t2FB, t2FT, t2EB, t2ET, t2TT, t2TB, t2ZB, t2ZT, t2State, t2Dbg)
-    tally(5, n3c, n3Side, t3Ev, t3Ph, t3St, t3N, t3CB, t3CT, t3FB, t3FT, t3EB, t3ET, t3TT, t3TB, t3ZB, t3ZT, t3State, t3Dbg)
+    tally(0, n1c, n1Side, c1Ev, c1Ph, c1St, c1N, c1CB, c1CT, c1FB, c1FT, c1EB, c1ET, c1TT, c1TB, c1ZB, c1ZT, c1Lack, c1State, c1Dbg)
+    tally(1, n2c, n2Side, c2Ev, c2Ph, c2St, c2N, c2CB, c2CT, c2FB, c2FT, c2EB, c2ET, c2TT, c2TB, c2ZB, c2ZT, c2Lack, c2State, c2Dbg)
+    tally(2, n3c, n3Side, c3Ev, c3Ph, c3St, c3N, c3CB, c3CT, c3FB, c3FT, c3EB, c3ET, c3TT, c3TB, c3ZB, c3ZT, c3Lack, c3State, c3Dbg)
+    tally(3, n1c, n1Side, t1Ev, t1Ph, t1St, t1N, t1CB, t1CT, t1FB, t1FT, t1EB, t1ET, t1TT, t1TB, t1ZB, t1ZT, t1Lack, t1State, t1Dbg)
+    tally(4, n2c, n2Side, t2Ev, t2Ph, t2St, t2N, t2CB, t2CT, t2FB, t2FT, t2EB, t2ET, t2TT, t2TB, t2ZB, t2ZT, t2Lack, t2State, t2Dbg)
+    tally(5, n3c, n3Side, t3Ev, t3Ph, t3St, t3N, t3CB, t3CT, t3FB, t3FT, t3EB, t3ET, t3TT, t3TB, t3ZB, t3ZT, t3Lack, t3State, t3Dbg)
 
 // ---- Result table ----
 // @function The rates of a suite as text, in the order of X_RATES.
