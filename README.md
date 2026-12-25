@@ -63,7 +63,7 @@ Each message starts with the market, the timeframe and what happened. Then come 
 
 The filter only mutes alerts, of all kinds. It changes no range, no box and no marker, and the tooltip of a muted range says why it is muted. On 24 charts, the default holds back about half of the alerts for new ranges and breakouts, and "Quiet start" a bit more than a third. In a blind test, the project owner judged the impulses behind 81 alerts. Scaled up to all alerts, about 54% follow a strong impulse, with "Quiet start" about 71% and with the default about 81%. The price is that the default also holds back about a quarter of the alerts that follow a strong impulse. This is a small sample and one person's eye, not a measure of success: breakouts fail about as often with the filter as without it (34% and 33%).
 
-If the indicator was on your chart before version 1.3.1, it keeps your old setting. To use the new default, set "Impulse filter" to Both, then delete your alert and create it again.
+If the indicator was on your chart before version 1.3.1, check "Impulse filter" in its settings: it can still have your old setting. For the new default, set it to Both. Then delete your alert and create it again, because an alert keeps the settings it was created with.
 
 **Quiet hours:** with "Breakout alerts: not in the first 6 hours" switched on, no breakout alerts are sent in the first 6 hours of the trading day, counted from 17:00 New York time. On the test charts, most breakouts in the first of these hours failed, but in the other five hours fewer than in the rest of the day (see [Known limits](#known-limits)). It works on charts up to 1H. Markers and drawings stay.
 
