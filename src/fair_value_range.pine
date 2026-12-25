@@ -5,8 +5,9 @@
 // Impulse Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 1.3.0: a range forms only after a small pullback and with taps on both sides, and by default it sends messages
-// only if its impulse started from a quiet phase (concept D37, D38). The README lists the known limits.
+// Version: 1.3.1: a range forms only after a small pullback and with taps on both sides, and by default it sends messages
+// only if its impulse started from a quiet phase and has full strength (concept D37, D38, D41). The README lists the known
+// limits.
 indicator("Impulse Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 300)
 
 // ==== ENGINE BEGIN ====
@@ -2207,7 +2208,7 @@ bool   iAlertFail = input.bool(false, "Alert: failed breakout", group = GRP_ALER
 bool   iSkipEarly = input.bool(false, "Breakout alerts: not in the first 6 hours", group = GRP_ALERTS, tooltip = "Sends no breakout and failed-breakout alerts in the first 6 hours of the trading day, counted from 17:00 New York. Markers and drawings stay. On charts up to 1 hour.", display = display.none)
 // Declared last, like the inputs above: a study keeps its saved inputs by position.
 string iFormat    = input.string("Text", "Alert format", options = ["Text", "JSON"], group = GRP_ALERTS, tooltip = "Text: the readable messages, chosen by the switches of this group. JSON: one machine-readable message per alert, for a webhook. It holds every event of a range, with the range's edges, unit, bars, taps, day form and the nearest range ahead of a breakout. In JSON a new range waits until it has the minimum number of bars and its taps, a mature range until it has the minimum number of bars; otherwise the switches and limits of this group hold no event back. Each event says in \"alert\" whether the text format would send it, and carries its text if there is one.")
-string iImpulse   = input.string("Quiet start", "Impulse filter", options = ["Off", "Quiet start", "Full strength", "Both"], group = GRP_ALERTS, tooltip = "Sends alerts only for ranges whose impulse passes this test. Quiet start: the impulse began in a calm or sideways phase, so the 10 bars up to its start were on average no larger than the 100 bars before, or the closes from 10 bars before its start up to it spanned at most 60% of the impulse. Full strength: the impulse was at least as large as \"Impulse size (K)\" asks of an impulse of its length. Both: the impulse has to pass both tests. Off: the filter mutes no range. The filter changes no range, no box and no marker. Hover over the label of a range to see whether and why it is muted. In JSON every event still goes out, a muted one with \"alert\": false. Near the first calculated bar the result can differ, because earlier bars are missing.", display = display.none)
+string iImpulse   = input.string("Both", "Impulse filter", options = ["Off", "Quiet start", "Full strength", "Both"], group = GRP_ALERTS, tooltip = "Sends alerts only for ranges whose impulse passes this test. Quiet start: the impulse began in a calm or sideways phase, so the 10 bars up to its start were on average no larger than the 100 bars before, or the closes from 10 bars before its start up to it spanned at most 60% of the impulse. Full strength: the impulse was at least as large as \"Impulse size (K)\" asks of an impulse of its length. Both: the impulse has to pass both tests. Off: the filter mutes no range. The filter changes no range, no box and no marker. Hover over the label of a range to see whether and why it is muted. In JSON every event still goes out, a muted one with \"alert\": false. Near the first calculated bar the result can differ, because earlier bars are missing.", display = display.none)
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
@@ -3484,7 +3485,7 @@ if dayTrack
 // ---- JSON alert format (concept §8.7) ----
 // The schema version of the JSON document, and the name of the rule set that built it.
 int FVR_JSON_SCHEMA = 1
-string FVR_JSON_BUILD = "FVR 1.3.0"
+string FVR_JSON_BUILD = "FVR 1.3.1"
 
 // @function A JSON string: the text in double quotes, with backslashes, double quotes and line breaks
 // escaped.

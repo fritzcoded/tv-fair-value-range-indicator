@@ -2,7 +2,7 @@
 
 A free, open-source TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** version 1.3.0. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends fewer than half as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** version 1.3.1. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends about a third as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms or breaks out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -56,12 +56,14 @@ Each message starts with the market, the timeframe and what happened. Then come 
 
 **Impulse filter:** this input decides which ranges send alerts, judged by the impulse that led into the range.
 
-- **Quiet start** (default): the impulse has to come out of a quiet phase. In the ten bars before it, either the bars were on average no larger than in the hundred bars before, or the closes stayed in a zone at most 60% as tall as the impulse.
+- **Quiet start:** the impulse has to come out of a quiet phase. In the ten bars before it, either the bars were on average no larger than in the hundred bars before, or the closes stayed in a zone at most 60% as tall as the impulse.
 - **Full strength:** the impulse has to be at least as large as the indicator asks of a move of its length. After a breakout, a range can also form on a smaller move.
-- **Both:** both conditions have to be met.
+- **Both** (default since version 1.3.1): both conditions have to be met.
 - **Off:** every range can send alerts.
 
-The filter only mutes alerts, of all kinds. It changes no range, no box and no marker, and the tooltip of a muted range says why it is muted. On 24 charts, the default holds back a bit more than a third of the alerts for new ranges and breakouts. In a blind test, the project owner judged the impulses behind 81 alerts. Scaled up to all alerts, about 54% follow a strong impulse, and about 71% of those that the default lets through. This is a small sample and one person's eye, not a measure of success: breakouts fail about as often with the filter as without it (34% and 33%).
+The filter only mutes alerts, of all kinds. It changes no range, no box and no marker, and the tooltip of a muted range says why it is muted. On 24 charts, the default holds back about half of the alerts for new ranges and breakouts, and "Quiet start" a bit more than a third. In a blind test, the project owner judged the impulses behind 81 alerts. Scaled up to all alerts, about 54% follow a strong impulse, with "Quiet start" about 71% and with the default about 81%. The price is that the default also holds back about a quarter of the alerts that follow a strong impulse. This is a small sample and one person's eye, not a measure of success: breakouts fail about as often with the filter as without it (34% and 33%).
+
+If the indicator was on your chart before version 1.3.1, it keeps your old setting. To use the new default, set "Impulse filter" to Both, then delete your alert and create it again.
 
 **Quiet hours:** with "Breakout alerts: not in the first 6 hours" switched on, no breakout alerts are sent in the first 6 hours of the trading day, counted from 17:00 New York time. On the test charts, most breakouts in the first of these hours failed, but in the other five hours fewer than in the rest of the day (see [Known limits](#known-limits)). It works on charts up to 1H. Markers and drawings stay.
 
@@ -140,7 +142,7 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 | Relevance horizon (bars) | 500 | A past range disappears after this many bars of its own timeframe without price trading in it. |
 | Alert: range forming / breakout | on / on | Which alerts are sent. Failed breakouts have their own switch. |
 | Alert format | Text | Text: the messages described under Alerts. JSON: one machine-readable document per alert, for a webhook. |
-| Impulse filter | Quiet start | Which ranges send alerts, judged by their impulse. Quiet start: the impulse comes out of a quiet phase. Full strength: the impulse is at least as large as the indicator asks of a move of its length. Both: both conditions. Off: every range. Ranges and markers stay the same. |
+| Impulse filter | Both | Which ranges send alerts, judged by their impulse. Quiet start: the impulse comes out of a quiet phase. Full strength: the impulse is at least as large as the indicator asks of a move of its length. Both: both conditions. Off: every range. Ranges and markers stay the same. |
 | Alert: failed breakout | off | Also sends an alert when a breakout fails. Needs "Alert: breakout". |
 | Breakout alerts: not in the first 6 hours | off | Sends no breakout and failed-breakout alerts in the first 6 hours of the trading day, counted from 17:00 New York time. Works on charts up to 1H. |
 | Alert: price in former range | off | Sends an alert when price first closes inside a past range that it had not come back to since the range ended. |
@@ -163,26 +165,27 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 | Show POC | on | Draws the dashed POC line of each range and names the POC in the label's tooltip. |
 | Enlarged zone | on | Draws the box with the levels outside the range that price has reached twice before it came back. Off: the box shows the breakout edges. The taps are counted at the enlarged zone in both cases. |
 
-**Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. For more alerts, set "Impulse filter" to Off. To get alerts for shorter ranges too, lower "Minimum range bars for alerts"; 6 means every length. If you don't want to see short ranges on the chart at all, raise "Minimum range bars (M)".
+**Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. For more alerts, set "Impulse filter" to Quiet start or Off. To get alerts for shorter ranges too, lower "Minimum range bars for alerts"; 6 means every length. If you don't want to see short ranges on the chart at all, raise "Minimum range bars (M)".
 
 ## Known limits
 
 The rules were checked on 40 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 30 of them the range ends with a breakout. All 40 charts were known when the rules of version 1.3.0 were chosen, so the results on new charts can be worse.
 
-| Measured on the 40 charts | 1.2.0 | 1.3.0, impulse filter off | 1.3.0, defaults | Goal |
+| Measured on the 40 charts | 1.2.0 | 1.3.1, impulse filter off | 1.3.1, defaults | Goal |
 |---|---|---|---|---|
 | Ranges drawn, starting within two bars of the marked start | 34 of 40 (85%) | 31 of 40 (78%) | 31 of 40 (78%) | at least 80% |
 | Of these, ranges announced by an alert | 33 | 31 | 27 | |
 | Breakouts signalled on the marked bar or the bar after | 18 of 30 (60%) | 16 of 30 (53%) | 14 of 30 (47%) | at least 80% |
-| Extra alerts around the marked range | 2.3 per chart | 1.9 per chart | 1.5 per chart | at most 1 |
+| Extra alerts around the marked range | 2.3 per chart | 1.9 per chart | 1.0 per chart (41 in all) | at most 1 |
 
-- **Fewer alerts, but also fewer good ranges:** version 1.3.0 is stricter on purpose. On 24 other charts (15 minutes, 21 currency pairs and 3 stock indices, about 477,000 bars) it draws 34% fewer ranges than 1.2.0, and price is in a range in 32% instead of 48% of the bars. The alerts for new ranges and breakouts fall from 2.2 to 1.0 per chart and day, or to 1.6 with the impulse filter off. The price for this is that some ranges you would draw by hand are missing, or are drawn without an alert.
+- **Fewer alerts, but also fewer good ranges:** since version 1.3.0 the rules are stricter on purpose. On 24 other charts (15 minutes, 21 currency pairs and 3 stock indices, about 477,000 bars) the indicator draws 34% fewer ranges than 1.2.0, and price is in a range in 32% instead of 48% of the bars. The alerts for new ranges and breakouts fall from 2.2 to 0.8 per chart and day, or to 1.0 with the impulse filter at "Quiet start" and 1.6 with it off. The price for this is that some ranges you would draw by hand are missing, or are drawn without an alert.
+- **The stricter rules on new charts:** in a blind test after the release of 1.3.0, the project owner judged ranges on 60 new charts, of which 51 got a clear answer. The owner agreed with 19 of 23 ranges that the pullback and tap rules keep, but also with 16 of 28 that the indicator no longer shows. So the rules sort in the right direction, but they cost about one in five of the ranges that the owner accepts.
 - **Later alerts:** because a range now has to show its taps first, it is recognised later: 3 bars later in the median of the 29 marked ranges that both versions find, and 28 bars later in the slowest case. The box still starts at the first bars of the pause.
 - **Small sample:** 40 charts are few, and one person judged them. Two other breakout rules were tested on new charts and left out, because they were not clearly better. The charts and results are listed in [tests/cases/calibration.md](tests/cases/calibration.md).
 - **12-bar rule:** the minimum length for alerts comes from one day of live alerts on 13 markets. It kept all 8 alerts of the ranges judged as good and 2 of the 17 alerts of the others. One day is little evidence. The verdicts are listed in [tests/cases/live-2026-12-16.md](tests/cases/live-2026-12-16.md).
 - **Missed breakouts:** the typical reasons are a Core that is narrower than the range you would draw by hand, so that the breakout comes too early, a slow exit without a breakout, a breakout bar that is too weak, and a range that isn't found. If the Core is too narrow for you, try the boundaries Taps or Full.
-- **Failed breakouts:** on the same 24 charts and with the default inputs, 895 of 2,631 breakouts with an alert closed back inside the range within five bars. That is 34%, about one in three, as in the versions before. The stricter rules and the impulse filter lower the number of failed breakouts, not their share.
-- **First hour of the forex day:** in the hour after 17:00 New York time, 102 of 130 breakouts with an alert on these charts failed (78%). In the five hours after that it was 24%, in the rest of the day 33%.
+- **Failed breakouts:** on the same 24 charts and with the default inputs, 699 of 2,029 breakouts with an alert closed back inside the range within five bars. That is 34%, about one in three, as in the versions before. The stricter rules and the impulse filter lower the number of failed breakouts, not their share.
+- **First hour of the forex day:** in the hour after 17:00 New York time, 83 of 104 breakouts with an alert on these charts failed (80%). In the five hours after that it was 24%, in the rest of the day 34%.
 - **Edges can be pulled along:** if price grinds slowly in one direction and swings back into the range each time, the edge follows it, and the range becomes much taller than you would draw it. On the 24 charts, 90% of the ranges were at most 3.7 units tall, and the tallest was 11.5 units. A unit is about the size of a typical bar.
 - **Pullback limit:** the 40% are a choice of what counts as a range, not a proven advantage. Before there was a limit, on 125 charts, price reached a target as far away as the other side of the range in 22 of 51 cases (43%) with a pullback above 50%, and in 173 of 340 (51%) with less. The difference is within what chance can produce.
 - **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts, measured with the rules of version 0.9). The same is true after a failed breakout: price reached the other side of the range as often as chance would (67%, 660 cases on 20 charts). Use the alert as a hint to look at the chart, not as a trade signal.
