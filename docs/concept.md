@@ -895,7 +895,7 @@ The input "Impulse filter" holds back the messages of a range whose impulse lack
 
 **Why both conditions since 1.3.1:** the owner's decision after round 8 (D41), for fewer messages with better impulses. It isn't the outcome of a test with criteria fixed in advance: in round 7, both conditions together kept too few of the strong impulses for that, and what round 8 shows for full strength was not planned as a test (12.7).
 
-**Updating:** a study that is already on a chart keeps its saved setting, so after an update from 1.3.0 it stays at "Quiet start" until the user changes it. An alert keeps the script version and the inputs with which it was created.
+**Updating:** after an update from 1.3.0, check the input on every chart that already has the study. A study keeps the settings that the user has changed. An input that still has its default can take over the new one: the only study checked had no changed input under 1.3.0 and stood at "Both" after the update to 1.3.1. This is one observation, not a tested rule. An alert keeps the script version and the inputs with which it was created.
 
 ## 9. Inputs
 
@@ -2470,7 +2470,7 @@ Three additions that were first built into the owner's trial version, and a fix.
 One default changes. It follows from round 8 (12.7) and was decided by the owner (D41).
 
 - **Impulse filter** (8.8): the default is "Both" instead of "Quiet start". A range sends its messages only if its impulse started from a quiet phase and has full strength. On the 24 charts of 12.7 this holds back 52% of the messages for new ranges and breakouts instead of 37%.
-- **Existing charts and alerts** keep their setting. For the new default, set the input to "Both" or reset the inputs, then create the alert again.
+- **Existing charts and alerts:** check the input after the update, because a chart can still have the old setting (8.8). For the new default, set it to "Both" or reset the inputs. An alert always keeps its old setting, so create it again.
 - **Unchanged:** the engine, all ranges, boxes and markers, the message formats, the harness and every expected value of 12.5 and 12.6.
 - **Calibration** (12.7): round 8 tested the pullback and tap conditions blind. They stay. An impulse that comes out of a sideways stretch is not required.
 
