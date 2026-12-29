@@ -5,9 +5,8 @@
 // Impulse Fair Value Range (FVR)
 // Detects the range a market forms after an abnormal impulse.
 // Specification: docs/concept.md. Change a rule there first, then here, then in the harness.
-// Version: 1.3.1: a range forms only after a small pullback and with taps on both sides, and by default it sends messages
-// only if its impulse started from a quiet phase and has full strength (concept D37, D38, D41). The README lists the known
-// limits.
+// Version: 1.4.0: the last ended range and the nearest ones around price always run on to the right (concept D42). The
+// rules and the alerts are those of 1.3.1 (concept D37, D38, D41). The README lists the known limits.
 indicator("Impulse Fair Value Range", shorttitle = "FVR", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 300)
 
 // ==== ENGINE BEGIN ====
@@ -2209,6 +2208,7 @@ bool   iSkipEarly = input.bool(false, "Breakout alerts: not in the first 6 hours
 // Declared last, like the inputs above: a study keeps its saved inputs by position.
 string iFormat    = input.string("Text", "Alert format", options = ["Text", "JSON"], group = GRP_ALERTS, tooltip = "Text: the readable messages, chosen by the switches of this group. JSON: one machine-readable message per alert, for a webhook. It holds every event of a range, with the range's edges, unit, bars, taps, day form and the nearest range ahead of a breakout. In JSON a new range waits until it has the minimum number of bars and its taps, a mature range until it has the minimum number of bars; otherwise the switches and limits of this group hold no event back. Each event says in \"alert\" whether the text format would send it, and carries its text if there is one.")
 string iImpulse   = input.string("Both", "Impulse filter", options = ["Off", "Quiet start", "Full strength", "Both"], group = GRP_ALERTS, tooltip = "Sends alerts only for ranges whose impulse passes this test. Quiet start: the impulse began in a calm or sideways phase, so the 10 bars up to its start were on average no larger than the 100 bars before, or the closes from 10 bars before its start up to it spanned at most 60% of the impulse. Full strength: the impulse was at least as large as \"Impulse size (K)\" asks of an impulse of its length. Both: the impulse has to pass both tests. Off: the filter mutes no range. The filter changes no range, no box and no marker. Hover over the label of a range to see whether and why it is muted. In JSON every event still goes out, a muted one with \"alert\": false. Near the first calculated bar the result can differ, because earlier bars are missing.", display = display.none)
+bool   iAhead     = input.bool(true, "Zones around price", group = GRP_SHOW, tooltip = "The last ended range, the nearest past range above and below price and the last one that price is in always run on to the right, even if price has already closed beyond both of their sides. Off: such a range ends where that happened.", display = display.none)
 
 int bounds = iBounds == "Full" ? FVR_BD_FULL : iBounds == "Taps" ? FVR_BD_TAPS : FVR_BD_CORE
 int boundsSecond = iSecond == "Full" ? FVR_BD_FULL : iSecond == "Taps" ? FVR_BD_TAPS : iSecond == "Core" ? FVR_BD_CORE : -1
@@ -2926,6 +2926,47 @@ fvrZoneOf(Slot s, int key) =>
                 break
     [zB, zT]
 
+// @function The edges at which an ended range is drawn: its active edges, moved out to its zone levels while "Enlarged
+// zone" is on (concept §10.1).
+// @param s The slot. It is only read.
+// @param st The state array. It is only read.
+// @param b The start of the range's record.
+// @returns [bottom, top].
+fvrDrawnEdges(Slot s, array<float> st, int b) =>
+    [lB, lT] = fvrLedEdges(st, b, bounds)
+    [gB, gT] = fvrZoneOf(s, int(array.get(st, b + FVR_RC_KEY)))
+    [iZone and not na(gB) ? math.min(lB, gB) : lB, iZone and not na(gT) ? math.max(lT, gT) : lT]
+
+// @function The zones around price (concept §10.1): the ended ranges that run on to the right whatever their relevance.
+// The records are ordered by their end, so of two equally near ranges the later one is taken.
+// @param s The slot. It is only read.
+// @param st The state array. It is only read.
+// @param b0 The start of the first ended range's record.
+// @param n The number of ended ranges.
+// @param px The close of the slot's last bar.
+// @returns [last, above, below, inside]: the positions of the last ended range, of the nearest one above and below px
+// and of the last one that contains px; -1 for none, and all -1 while "Zones around price" is off.
+fvrAround(Slot s, array<float> st, int b0, int n, float px) =>
+    int above = -1
+    int below = -1
+    int inside = -1
+    float lowest = na
+    float highest = na
+    if iAhead and n > 0
+        for i = 0 to n - 1
+            [bot, top] = fvrDrawnEdges(s, st, b0 + i * FVR_RECORD_SIZE)
+            if bot > px
+                if na(lowest) or bot <= lowest
+                    lowest := bot
+                    above := i
+            else if top < px
+                if na(highest) or top >= highest
+                    highest := top
+                    below := i
+            else if bot <= px and top >= px
+                inside := i
+    [iAhead ? n - 1 : -1, above, below, inside]
+
 // The room a range's label takes at its corner, in chart bars, and how far from the label's price a tap number can stand
 // and still be covered by the text, in units of V_r. Both are estimates: Pine does not know the chart's zoom.
 int   FVR_TAG_BARS = compact ? 32 : 52
@@ -3137,11 +3178,12 @@ fvrTapMarks(Slot s, array<float> st, int b, int p0, int nPts, color col, int use
 // the zone is larger. A range's text is a label at its box (§10.6), and its taps are numbered (§10.9). With "Past ranges"
 // set to "Edge lines", an ended range's box covers its own bars only, and two lines carry its edges on to the right. In
 // the compact view (§10.7) the labels are short, the boxes have no text, a past range has solid lines, strong while price
-// has not come back to it and faint afterwards, and consumed ones have no edge lines. A past range that price is in again
-// (the slot's last close lies in its drawn zone, or the current range is linked to it) stands out most: full strength,
-// 2 px lines and a fill between its edge lines. With "Colours" set to "Breakout direction", an ended range and a range
-// with an unconfirmed breakout take their colour from fvrRangeColor. Every range has a dashed line at its point of
-// control (§10.8).
+// has not come back to it and faint afterwards, and consumed ones have no edge lines. The zones around price (fvrAround)
+// run on in both views, consumed ones too, in the compact view with lines of medium strength. A past range that price is
+// in again (the slot's last close lies in its drawn zone, or the current range is linked to it) stands out most: full
+// strength, 2 px lines and a fill between its edge lines. With "Colours" set to "Breakout direction", an ended range and
+// a range with an unconfirmed breakout take their colour from fvrRangeColor. Every range has a dashed line at its point
+// of control (§10.8).
 // @param s The slot. Its rendered version is updated.
 // @param st The state array. It is only read.
 // @param zKey The key of the range the current zone levels belong to.
@@ -3216,12 +3258,14 @@ fvrRender(Slot s, array<float> st, int zKey, float zB, float zT, float px) =>
         fvrLineHide(s.curPoc)
         for j = 0 to FVR_MAX_LINKS - 1
             fvrHide(array.get(s.curBands, j))
-    // Ended ranges: from their start to the right edge of the chart, or to the cut time once consumed.
+    // Ended ranges: from their start to the right edge of the chart, or to the cut time once consumed. The zones around
+    // price are never cut.
     int first = hasCur ? 1 : 0
     int nLed = nRec - first
     bool curForming = hasCur and int(array.get(st, b0 + FVR_RC_STATUS)) == FVR_ST_FORMING
     float curL1 = curForming ? array.get(st, b0 + FVR_RC_L1KEY) : na
     float curL2 = curForming ? array.get(st, b0 + FVR_RC_L2KEY) : na
+    [atLast, atAbove, atBelow, atInside] = fvrAround(s, st, b0 + first * FVR_RECORD_SIZE, nLed, px)
     // The colour of each ended range's tap numbers, as its label's.
     array<color> markCols = array.new<color>()
     for i = 0 to array.size(s.ledBoxes) - 1
@@ -3233,10 +3277,9 @@ fvrRender(Slot s, array<float> st, int zKey, float zB, float zT, float px) =>
             bool consumed = rel == FVR_REL_CONSUMED
             int key = int(array.get(st, b + FVR_RC_KEY))
             int right = int(array.get(st, b + (consumed ? FVR_RC_CUT : FVR_RC_END)))
-            [lB, lT] = fvrLedEdges(st, b, bounds)
-            [gB, gT] = fvrZoneOf(s, key)
-            float dTop = iZone and not na(gT) ? math.max(lT, gT) : lT
-            float dBot = iZone and not na(gB) ? math.min(lB, gB) : lB
+            [dBot, dTop] = fvrDrawnEdges(s, st, b)
+            bool around = i == atLast or i == atAbove or i == atBelow or i == atInside
+            bool cut = consumed and not around
             bool edgeLines = iPast == "Edge lines"
             int ownEnd = int(array.get(st, b + FVR_RC_END))
             string edgeStyle = compact or rel == FVR_REL_UNTESTED ? line.style_solid : consumed ? line.style_dotted : line.style_dashed
@@ -3245,16 +3288,16 @@ fvrRender(Slot s, array<float> st, int zKey, float zB, float zT, float px) =>
             bool untouched = rel == FVR_REL_UNTESTED
             // Price is in the range again: the slot's last close lies in its drawn zone, or the current range is linked to it.
             bool active = compact and not consumed and (edgeWidth == 2 or (px >= dBot and px <= dTop))
-            int fade = not compact or active ? 0 : untouched ? 20 : 72
+            int fade = not compact or active ? 0 : untouched ? 20 : around ? 45 : 72
             int drawWidth = active ? 2 : edgeWidth
             color base = fvrRangeColor(s, int(array.get(st, b + FVR_RC_STATUS)), array.get(st, b + FVR_RC_BODIR))
             color edgeCol = color.new(base, fade)
             int fill = not compact ? (untouched ? 88 : 92) : active and not edgeLines ? 78 : untouched or active ? 88 : 95
-            linefill.set_color(array.get(s.ledFills, i), color.new(base, not (compact and edgeLines) or consumed ? 100 : active ? 78 : untouched ? 92 : 95))
+            linefill.set_color(array.get(s.ledFills, i), color.new(base, not (compact and edgeLines) or cut ? 100 : active ? 78 : untouched or around ? 92 : 95))
             fvrPlace(mb, key, edgeLines ? ownEnd : right, dTop, dBot)
-            if edgeLines and not (compact and consumed)
-                fvrEdgeLine(array.get(s.ledLines, 2 * i), key, right, dTop, consumed, edgeCol, edgeStyle, drawWidth)
-                fvrEdgeLine(array.get(s.ledLines, 2 * i + 1), key, right, dBot, consumed, edgeCol, edgeStyle, drawWidth)
+            if edgeLines and not (compact and cut)
+                fvrEdgeLine(array.get(s.ledLines, 2 * i), key, right, dTop, cut, edgeCol, edgeStyle, drawWidth)
+                fvrEdgeLine(array.get(s.ledLines, 2 * i + 1), key, right, dBot, cut, edgeCol, edgeStyle, drawWidth)
             else
                 fvrLineHide(array.get(s.ledLines, 2 * i))
                 fvrLineHide(array.get(s.ledLines, 2 * i + 1))
@@ -3265,12 +3308,12 @@ fvrRender(Slot s, array<float> st, int zKey, float zB, float zT, float px) =>
                 fvrLineHide(array.get(s.ledPocs, i))
             array.push(markCols, color.new(base, compact and not (untouched or active) ? 40 : 0))
             fvrTag(s, array.get(s.ledTags, i), key, ownEnd, dTop, dBot, untouched or active ? 0 : 40, base, (compact ? (tagTf ? s.label + " · " : "") : s.label + ", ") + str.tostring(array.get(st, b + FVR_RC_N)) + " bars" + (compact and iShowTaps ? " · taps " + str.tostring(array.get(st, b + FVR_RC_TAPS_T)) + "/" + str.tostring(array.get(st, b + FVR_RC_TAPS_B)) : ""), fvrTip(s, st, b, dBot, dTop, active), st, b, pAt + 1, iShowTaps ? nPts : 0)
-            box.set_extend(mb, consumed or edgeLines ? extend.none : extend.right)
+            box.set_extend(mb, cut or edgeLines ? extend.none : extend.right)
             fvrStyle(mb, edgeCol, edgeStyle, drawWidth, fill, "", text.align_top)
             if showSecond
                 [oB, oT] = fvrLedEdges(st, b, boundsSecond)
                 fvrPlace(ob, key, edgeLines ? ownEnd : right, oT, oB)
-                box.set_extend(ob, consumed or edgeLines ? extend.none : extend.right)
+                box.set_extend(ob, cut or edgeLines ? extend.none : extend.right)
                 fvrStyle(ob, base, line.style_dotted, 1, 100, "", text.align_top)
             else
                 fvrHide(ob)
@@ -3485,7 +3528,7 @@ if dayTrack
 // ---- JSON alert format (concept §8.7) ----
 // The schema version of the JSON document, and the name of the rule set that built it.
 int FVR_JSON_SCHEMA = 1
-string FVR_JSON_BUILD = "FVR 1.3.1"
+string FVR_JSON_BUILD = "FVR 1.4.0"
 
 // @function A JSON string: the text in double quotes, with backslashes, double quotes and line breaks
 // escaped.

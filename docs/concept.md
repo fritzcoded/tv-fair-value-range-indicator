@@ -14,7 +14,7 @@ This document specifies version 1 of the indicator "Impulse Fair Value Range" (s
 - Every threshold is a multiple of the volatility unit V or of the range unit V_r (section 1), never points, pips or percent of price. Two tick floors guard against degenerate data: V is at least 4 ticks, and a Core must be at least 2 ticks tall to form.
 - t counts bars of the slot's own timeframe. o_t, h_t, l_t and c_t are that bar's open, high, low and close.
 - The walk-through numbers (12.6) are screen pixels digitised from a screenshot. They are not prices.
-- D1 to D41 refer to the decisions at the end of this document.
+- D1 to D42 refer to the decisions at the end of this document.
 
 ## 1. Definitions
 
@@ -930,8 +930,9 @@ The input "Impulse filter" holds back the messages of a range whose impulse lack
 | Breakout alerts: not in the first 6 hours | bool | off | holds back breakout and failed-breakout alerts at the start of the trading day (8.6, D30) |
 | Alert format | enum Text, JSON | Text | readable messages, or one JSON document per alert (8.7, D9) |
 | Impulse filter | enum Off, Quiet start, Full strength, Both | Both | holds back the messages of a range whose impulse did not start from a quiet phase or is below full strength (8.8, D38, D41) |
+| Zones around price | bool | on | the last ended range and the nearest ones around price always run on to the right (10.1, D42) |
 
-A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts"), 0.9.3 (from "Label size" to "Show POC"), 1.0 (from "Enlarged zone" to "Breakout alerts: not in the first 6 hours"), 1.1 ("Alert format") and 1.3 ("Impulse filter").
+A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts"), 0.9.3 (from "Label size" to "Show POC"), 1.0 (from "Enlarged zone" to "Breakout alerts: not in the first 6 hours"), 1.1 ("Alert format"), 1.3 ("Impulse filter") and 1.4 ("Zones around price").
 
 K and M are the only thresholds of the detection that a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy data and slightly fewer in the other two (12.5).
 
@@ -983,8 +984,17 @@ A range's text is not in its box but in a label (10.6). Only the candidate and, 
 
 **Past ranges.** The input "Past ranges" sets how an ended range runs on to the right:
 
-- **Edge lines** (default): the box covers the range's own bars only, from its first bar to its last joined bar. Two lines carry its top and bottom edge on to the right, with the border's style, width and colour. Once the range is CONSUMED, the lines end at the cut time.
-- **Bands:** the box itself extends to the right, or ends at the cut time once the range is CONSUMED.
+- **Edge lines** (default): the box covers the range's own bars only, from its first bar to its last joined bar. Two lines carry its top and bottom edge on to the right, with the border's style, width and colour. Once the range is CONSUMED, the lines end at the cut time, unless it is one of the zones around price.
+- **Bands:** the box itself extends to the right, or ends at the cut time once the range is CONSUMED, unless it is one of the zones around price.
+
+**Zones around price.** With "Zones around price" on (default), up to four ended ranges per slot always run on to the right edge, whatever their relevance (D42):
+
+- the last ended range
+- the nearest one above price: of all whose box lies above the close of the slot's last bar, the one with the lowest bottom edge
+- the nearest one below price: of all whose box lies below that close, the one with the highest top edge
+- the last one whose box contains that close
+
+The same range can be more than one of them. Of two equally near ranges, the one that ended later is taken. The edges are those of the box as it is drawn. The four are chosen again on every render, so a range can lose its place, and a CONSUMED one then ends at its cut time again. The choice uses only the ranges the slot still keeps (5.4): it changes no relevance, no retention, no link (6.2), no event and no alert. With the input off, every CONSUMED range ends at its cut time, as before 1.4.
 
 **Ended ranges in the detailed view** show their relevance by the line style:
 
@@ -992,7 +1002,7 @@ A range's text is not in its box but in a label (10.6). Only the candidate and, 
 |---|---|---|
 | UNTESTED | 88 | solid 1 px |
 | TESTED or ACCEPTED | 92 | dashed 1 px |
-| CONSUMED | 92 | dotted 1 px |
+| CONSUMED | 92 | dotted 1 px, to the cut time; a zone around price runs on |
 
 **Ended ranges in the compact view** (default) have solid lines only and show their relevance by their strength (10.7):
 
@@ -1000,6 +1010,7 @@ A range's text is not in its box but in a label (10.6). Only the candidate and, 
 |---|---|---|---|
 | price is in it again (10.7) | 0, 2 px | 88; with "Bands" 78 | 78 |
 | UNTESTED | 20, 1 px | 88 | 92 |
+| TESTED, ACCEPTED or CONSUMED, a zone around price | 45, 1 px | 95 | 92 |
 | TESTED or ACCEPTED | 72, 1 px | 95 | 95 |
 | CONSUMED | 72, 1 px | 95 | no edge lines |
 
@@ -1085,6 +1096,7 @@ The tooltip has one fact per line:
 
 - **Price is in it again:** an ended range that is not CONSUMED and that either contains the close of the slot's last bar within its box or is linked by the FORMING current range. It has full-strength 2 px lines and the strongest fill.
 - **UNTESTED:** strong lines and a light fill. Price has not come back to it yet.
+- **Zones around price** (10.1) that price has come back to or traded through: lines of medium strength and a light fill. They show where price could go next, not that it has to turn there.
 - **TESTED or ACCEPTED:** faint lines and a very light fill.
 - **CONSUMED:** faint, over its own bars only.
 
@@ -1103,7 +1115,7 @@ The colour applies to the range's box, edge lines, fills, compact label, POC lin
 Rationale:
 
 - **Compact by default:** with three slots and ten kept ranges each, full texts and three line styles cover the bars. The details are still one hover away.
-- **Strength, not line style:** a dashed or dotted border needs a legend. Strong against faint reads without one: strong ranges are those price has not dealt with yet, or is dealing with now.
+- **Strength, not line style:** a dashed or dotted border needs a legend. Strong against faint reads without one: strong ranges are those price has not dealt with yet, or is dealing with now. The zones around price stand between the two.
 - **Colour by breakout direction:** the direction in which price left a range is what a trader asks of a past range first. The timeframe is in the label.
 
 ### 10.8 Point of control
@@ -2281,7 +2293,8 @@ The 24 charts (476,929 bars), throwaway model, impulse filter off unless named:
 | Version 1.2 | the earlier start (3.10), the drawn zone from the second returned move (3.9), full strength after a quiet exit on both sides (4.4) | T8, the runtime checks and the reference day pass; the 40 labelled cases and 24 real charts are measured again, and the README names the rates |
 | Version 1.3 | the pullback and tap conditions (3.11), the impulse flags and the impulse filter of the messages (3.12, 8.8) | T8, the runtime checks and the reference day pass; the 40 labelled cases and 24 real charts are measured again, and the README names the rates |
 | Version 1.3.1 | the default of the impulse filter is "Both" (8.8, D41); no change to the engine | the script compiles and the engine copies in the harness are identical; the rates of the new default are worked out for the 40 labelled cases and the 24 real charts, and the README names them |
-| after 1.3.1 | more labelled cases from real use, with sideways stretches | 12.7 targets, including the sideways budget (D2) |
+| Version 1.4 | the zones around price (10.1, D42); no change to the engine or to the alerts | the script compiles and the engine copies in the harness are identical; with the input off every drawing equals that of 1.3.1, and with it on only the zones around price differ |
+| after 1.4 | more labelled cases from real use, with sideways stretches | 12.7 targets, including the sideways budget (D2) |
 
 The exit criteria of M1 to M8 name the bars and events of their time. The current values are those of 12.5 and 12.6.
 
@@ -2310,7 +2323,7 @@ The exit criteria of M1 to M8 name the bars and events of their time. The curren
 
 ### 14.2 Open questions for the project owner
 
-The decisions D1 to D41 and their status are listed under "Decisions" at the end of this document.
+The decisions D1 to D42 and their status are listed under "Decisions" at the end of this document.
 
 ## Changes from review
 
@@ -2474,9 +2487,19 @@ One default changes. It follows from round 8 (12.7) and was decided by the owner
 - **Unchanged:** the engine, all ranges, boxes and markers, the message formats, the harness and every expected value of 12.5 and 12.6.
 - **Calibration** (12.7): round 8 tested the pullback and tap conditions blind. They stay. An impulse that comes out of a sideways stretch is not required.
 
+## Changes in 1.4
+
+Only the display changes (D42). The request came from daily use: the last ranges were often not drawn on, so the chart did not show the zones price could run into.
+
+- **Zones around price** (10.1, 10.7): the last ended range, the nearest ones above and below price and the last one that contains price always run on to the right. Until 1.3.1, a range ended as soon as price had closed clearly beyond both of its sides (CONSUMED, 5.3).
+- **New input:** "Zones around price", on by default. Off gives the drawing of 1.3.1.
+- **Measured** with a throwaway model on 24 charts (15m, 484,129 bars, default inputs): the last ended range ran on to the right on 62% of the bars and does so now on all of them. Price has a drawn-on zone both above and below it on 43% of the bars instead of 23%, with 3.3 instead of 2.0 zones drawn on. Drawing on every kept range gives the same 43% with 5.3 zones. On the other bars the slot keeps no range on one of the sides; more "Ranges kept" and a longer "Relevance horizon" help there.
+- **No forecast:** the zones say where earlier ranges lie. Whether price turns at them was not measured for 1.4.
+- **Unchanged:** the engine, all ranges, relevances and markers, every alert, the message formats, the harness and every expected value of 12.5 and 12.6. The JSON messages name the new version ("FVR 1.4.0").
+
 ## Decisions
 
-Status as of 2026-12-25. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
+Status as of 2026-12-30. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
 
 1. **D1 Strong-bar rule.** Adopted: 1.5 V_r plus the range record. The alternative, 2.0 V_r plus the record, halves choppy false breakouts (0.57 to 0.29 per 100 bars) but loses the #30 breakout for V > 79 px.
 2. **D2 Sideways alert budget for release.** Adopted: at most 1 breakout alert per 100 unlabelled sideways bars on the labelled charts, and no increase on N1 to N3 beyond D12. The measurement on the labelled charts follows after the beta (D21).
@@ -2526,3 +2549,4 @@ Status as of 2026-12-25. "Adopted" means the recommended default is in force and
 39. **D39 Breakouts by the closes.** Decided by criteria that were fixed before round 6 (2026-12-23): the rule is not adopted, and the breakout conditions of 4.1 stay (12.7).
 40. **D40 Suite ceilings of 1.3.** Decided by the owner (2026-12-24): the rates of 1.3 in 12.5 are the new ceilings and replace those of 1.2 (D36). All are at or below the old ones, except N1 in Taps mode: 0.22 instead of 0.18 breakouts and failures, 0.78 instead of 0.69 events with an alert and 0.42 instead of 0.23 moved edges per 100 bars. The owner accepts this exception. Reason: the four additional breakouts come from 2 of the 30 seeds, and Taps is not the default mode.
 41. **D41 Both conditions by default.** Decided by the owner (2026-12-25) after the blind round 8 (12.7): the default of the impulse filter is "Both" instead of "Quiet start" (8.8). Reason: fewer messages, and a larger share of them follows a strong impulse. The owner accepts that messages of some good ranges are held back too. By the criteria of round 7 both conditions together kept too few strong impulses, and round 8 did not test full strength as planned, so this is a choice and not a test result. The conditions of D37 stay. A filter for impulses out of a sideways stretch is not added, because it keeps too few of the strong ones.
+42. **D42 Zones around price.** Requested by the owner (2026-12-30) from daily use: the last ranges stay visible and run on to the right, also after price has closed beyond both of their sides (10.1). Only the last ended range, the nearest ones above and below price and the last one that contains price do so, because drawing on every kept range shows no zone more next to price and fills the chart. The input can be switched off.
