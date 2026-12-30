@@ -2,7 +2,7 @@
 
 A free, open-source TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** version 1.4.0. It changes only the display: the last past range and the nearest ones around price now always run on to the right. The rules and the alerts are those of 1.3.1. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends about a third as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** version 1.5.0. It adds two things to the display. A star marks ranges after a large impulse that are flat, gave back little and have several taps on both sides; the alert messages show it too. And an optional trade plan draws an entry, a stop and a target after a confirmed breakout. The rules, and which alerts are sent, are those of 1.3.1. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends about a third as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms or breaks out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -25,6 +25,8 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 - **Shows the point of control (POC)** of every range: the price at which most volume traded among exactly the bars of that range.
 - **Marks overlaps.** When price returns to an older range and forms a new one inside it, the overlap is shown as a band and named in the alert. The new range keeps its own edges: they are often a little shifted, because the market's fair value has moved since then. The link shows that this zone has stopped price before.
 - **Shows up to three timeframes in one chart.** Example: 15m ranges with the 1H and 4H ranges on top. Each timeframe has its own colour for the range that is forming, and the labels name the timeframe. Each higher timeframe is calculated on its own bars, so its ranges are the same as on a chart of that timeframe. A status table shows what each timeframe is doing.
+- **Marks setups.** A star shows ranges with one particular picture: a large impulse, a small pullback, a flat range and at least three taps on each side. It helps you find such ranges at a glance, on the chart and in the alerts (see [Setups and trade plan](#setups-and-trade-plan)).
+- **Can draw a trade plan** (optional): entry, stop and target after a confirmed breakout, similar to TradingView's position tools.
 - **Keeps the chart readable.** A range has a short label, and its details appear when you hover over the label. A detailed view with full texts and all markers is one input away.
 - **Never repaints.** Every decision is taken on a closed bar and never looks ahead. Two things on the chart can still change, always on a closed bar and always because of what price did next: the edges and tap numbers of the current range, and the end of a range that continues after a breakout (see [What can change](#what-can-change)).
 
@@ -51,6 +53,9 @@ Each message starts with the market, the timeframe and what happened. Then come 
   `EURUSD 15m: RANGE MATURE | 24 bars | pullback 22% | Core 1.10250 - 1.10370 | taps 3/3`
 - **Price in former range** (optional, off by default): price closes inside a past range for the first time since that range ended. Such a range is where price often stops and trades sideways again.
   `EURUSD 15m: PRICE IN FORMER RANGE | Core 1.10250 - 1.10370 | range of 21 bars, ended 5 hours ago | close 1.10300 | taps 3/2`
+
+**Star:** a star after the timeframe marks a setup (see [Setups and trade plan](#setups-and-trade-plan)): ★ on a breakout with the impulse, ☆ on a new or mature range that already has everything but the breakout. The star changes only the text. No alert is added or held back because of it. In the JSON format, the field "setup" says the same.
+  `EURUSD 15m: ★ BREAKOUT UP, with the impulse | range of 41 bars | pullback 13% | Core 1.10250 - 1.10370 | close 1.10420 | taps 4/4 | strong bar`
 
 **Pullback:** this is how much of the impulse the range has given back. At 0% the far edge of the range lies at the end of the impulse, at 50% it has come back half of the way, and at 100% all of it. A range only forms if it has given back at most 40%, measured at the edge of its Core. The number in a message can be higher, because the range can grow later. And if price has closed clearly beyond the far edge at least three times and then comes back, the most extreme of these closes counts instead of the edge. If a higher timeframe's range began before the first bar of the chart, the message leaves the pullback out.
 
@@ -84,6 +89,29 @@ A tap is a turn at an edge of the range's box: the closing price visits the top 
 - **Needed for a range:** a pause becomes a range only with at least two taps at one edge and one at the other, measured at its Core. The alert for a new range also waits until the box shows these taps.
 - **Mature range:** a range with at least three taps on each side is labelled "mature". You can change the number, get an alert when a range becomes mature, and limit breakout alerts to mature ranges.
 - **Taps boundary:** with Boundaries set to Taps, the range's edges never move inward. An edge moves outward when the Core grows, or when price has turned twice at about the same level beyond the edge. A breakout is then signalled only beyond every edge the range has tested. Compared with Core, the breakout alert can come later, and a dip back to an old edge is not a breakout.
+
+## Setups and trade plan
+
+**Setup mark:** a range gets a star if all of these are true:
+
+- The impulse before it was at least 8 units tall. A unit is about the size of a typical bar of that range.
+- The range has given back at most 25% of the impulse.
+- The range is at most a quarter as tall as the impulse.
+- Price has turned at least three times at each edge.
+
+While the range is forming, its label starts with an empty star: ☆. If price then breaks out in the direction of the impulse, the star is filled (★) and so is the label, in the colour of the breakout. After a breakout against the impulse there is no star. The tooltip shows the size of the impulse, the pullback and the height. You can switch the mark off with "Mark setups".
+
+A star helps you find this picture. It doesn't mean that the breakout is more likely to run (see [Known limits](#known-limits)).
+
+**Trade plan:** switch on "Trade plan after a breakout" to see an entry, a stop and a target for the last confirmed breakout of each timeframe. The prices follow a fixed rule:
+
+- **Entry:** the closing price of the bar that confirms the breakout. That is five bars after the breakout and its alert, because only then it's clear that price didn't close back inside.
+- **Stop (SL):** the far edge of the range's box.
+- **Target (TP):** the near edge of the nearest past range in the direction of the breakout, if it's at least as far away as the stop. If there is none, the target is as far away as the stop (1 : 1). Only the past ranges that the indicator keeps count.
+
+The chart shows one box from the entry to the target and one from the entry to the stop, with the three prices and the ratio of target to stop. The tooltip explains where each price comes from. Once a bar touches the stop or the target, the plan is finished: it gets fainter, says only "TP reached" or "SL reached", and disappears after 100 more bars. If one bar touches both, the stop counts. Only breakouts that pass your alert settings, such as the impulse filter and the minimum of 12 bars, get a plan. The alerts don't contain it.
+
+The plan is a measuring aid, not a recommendation. Over many breakouts, this rule made neither a profit nor a loss before costs (see [Known limits](#known-limits)).
 
 ## What can change
 
@@ -166,12 +194,14 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 | Show POC | on | Draws the dashed POC line of each range and names the POC in the label's tooltip. |
 | Enlarged zone | on | Draws the box with the levels outside the range that price has reached twice before it came back. Off: the box shows the breakout edges. The taps are counted at the enlarged zone in both cases. |
 | Zones around price | on | The last past range, the nearest ones above and below price and the last one that price is in always run on to the right, even if price has closed beyond both of their edges. Off: such a range ends at the bar on which that happened. Alerts don't change. |
+| Mark setups | on | Marks ranges after a large impulse that are flat, gave back little and have at least three taps on each side with a star, in the label and in the alert messages. |
+| Trade plan after a breakout | off | Draws the entry, the stop and the target of the last confirmed breakout of each timeframe, by a fixed rule. |
 
 **Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. For more alerts, set "Impulse filter" to Quiet start or Off. To get alerts for shorter ranges too, lower "Minimum range bars for alerts"; 6 means every length. If you don't want to see short ranges on the chart at all, raise "Minimum range bars (M)".
 
 ## Known limits
 
-The rules were checked on 40 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 30 of them the range ends with a breakout. All 40 charts were known when the rules of version 1.3.0 were chosen, so the results on new charts can be worse. Version 1.4.0 changes only the display, so the rates of 1.3.1 also hold for it.
+The rules were checked on 40 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 30 of them the range ends with a breakout. All 40 charts were known when the rules of version 1.3.0 were chosen, so the results on new charts can be worse. Versions 1.4.0 and 1.5.0 change only the display and the star in the messages, so the rates of 1.3.1 also hold for them.
 
 | Measured on the 40 charts | 1.2.0 | 1.3.1, impulse filter off | 1.3.1, defaults | Goal |
 |---|---|---|---|---|
@@ -192,6 +222,8 @@ The rules were checked on 40 charts on which a person had marked the range or co
 - **Pullback limit:** the 40% are a choice of what counts as a range, not a proven advantage. Before there was a limit, on 125 charts, price reached a target as far away as the other side of the range in 22 of 51 cases (43%) with a pullback above 50%, and in 173 of 340 (51%) with less. The difference is within what chance can produce.
 - **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts, measured with the rules of version 0.9). The same is true after a failed breakout: price reached the other side of the range as often as chance would (67%, 660 cases on 20 charts). Use the alert as a hint to look at the chart, not as a trade signal.
 - **Zones around price:** they are a map of earlier ranges, not price targets. They also can't show a range that the indicator no longer keeps: on the same 24 charts with the default inputs, a past range runs on both above and below price on 43% of the bars (before 1.4.0: 23%). To see more of them, raise "Ranges kept per timeframe" and "Relevance horizon (bars)".
+- **Marked setups:** the star has no measured advantage. On 31 charts (15 minutes, about 42 weeks), 121 of 5,413 breakouts carried the filled star, about three a week over all charts. After them, price moved 4 units in the breakout's direction before it moved 4 units against it in 46% of the cases, after the other breakouts in 47%. The limits come from one example and were not tuned.
+- **Trade plan:** on the same 31 charts, 3,469 confirmed breakouts were followed with this rule. The target was reached first in 43% of the cases, and the average result was -0.01 times the risk, before spread and commission. Chance explains the difference from zero. With costs, it would have lost. The measurement used the breakout edges; the plan on the chart uses the box, which can be larger.
 - **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it signals 1.0 to 1.8 events per 100 bars with the default boundaries (new ranges, breakouts and failed breakouts, before the 12-bar rule and the impulse filter). On real charts this is not measured yet.
 - **POC:** on short ranges the POC is approximate, because the volume is spread almost evenly over the prices. On 11 ranges of 9 to 51 bars on one chart, the strongest price level held only 5 to 8% of the range's volume. The POC is calculated from the chart's bars: a higher timeframe's range can have a slightly different POC on another chart timeframe, and a range that began before the chart's loaded history has none. In forex the volume is the number of price changes, not traded volume.
 - **Data feeds:** prices differ slightly between brokers and exchanges, and a close decision can fall differently. On one day, seven GBPUSD feeds showed the same breakout at two different times: three feeds at 13:00 UTC, four at 14:45 UTC.

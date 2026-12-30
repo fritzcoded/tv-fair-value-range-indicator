@@ -803,9 +803,9 @@ Requested events are sent with `alert.freq_once_per_bar`, on the first execution
 
 ```
 {ticker} {tf}: {body}
-NEW RANGE after {an UP|a DOWN} impulse | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T}[ | taps {top}/{bottom}][ | overlaps a former range ({ov}%)]
-RANGE MATURE | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
-BREAKOUT {UP|DOWN}, {with|against} the impulse | range of {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}] | {strong bar|two bars|impulse}
+[☆ ]NEW RANGE after {an UP|a DOWN} impulse | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T}[ | taps {top}/{bottom}][ | overlaps a former range ({ov}%)]
+[☆ ]RANGE MATURE | {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | taps {top}/{bottom}
+[★ ]BREAKOUT {UP|DOWN}, {with|against} the impulse | range of {n} bars[ | pullback {pull}%] | {Core|Taps|Full} {B} - {T} | close {c}[ | taps {top}/{bottom}] | {strong bar|two bars|impulse}
 BREAKOUT {UP|DOWN} FAILED, price is back inside | {Core|Taps|Full} {B} - {T} | close {c}
 PRICE IN FORMER RANGE | {Core|Taps|Full} {B} - {T} | range of {n} bars, ended {age} ago | close {c}[ | taps {top}/{bottom}]
 EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {edge}; {tf} bar still open      (parked, 7.5)
@@ -817,6 +817,7 @@ EARLY WARNING: {chart tf} close {c} {above|below} {tf} {Core|Taps|Full} edge {ed
 - **Pullback (D23):** how much of the impulse the range has given back (8.5). It comes before the edges, so that it is in the part a phone shows.
 - **Taps:** the `taps` parts are sent while "Show taps" is on. RANGE MATURE always names its taps, because it is about them. The counts are those after the bar; on a breakout they are the frozen counts, and for a former range its final counts.
 - **Former ranges:** one line is sent per range entered on the bar.
+- **Setup mark (1.5, D43):** a star after the timeframe says that the range is a marked setup (10.10): ★ on a breakout with the impulse, ☆ on a new or mature range that has the four conditions already. The star changes only the text; no message is added or held back. It is sent while "Mark setups" is on.
 
 ticker is `syminfo.ticker`, and tf is the slot label (15m, 1H, 4H, 1D, 1W, 1M). Prices use `format.mintick`. Reference examples (pixels, at #23, #30 and #56):
 
@@ -866,7 +867,7 @@ With "Breakout alerts: not in the first 6 hours" on, no breakout and no failed-b
 With "Alert format" set to JSON, every alert is one JSON document, built for a webhook. Its top-level fields are `fvr` (the schema version, 1), `build`, `symbol`, `ticker`, `market`, `currency`, `tick`, `point_value`, `chart`, `bounds`, `k`, `m`, `min_bars` and `events`. Each event has `type` (`new_range`, `reopened`, `mature`, `breakout`, `failed`, `confirmed`, `ended`, `former_range`), `tf`, `tf_sec`, `bar` and `bar_close` (ms, UTC), `close`, the fields of its range, `alert` and `text`.
 
 - **Every range:** `range` (its key), `impulse`, `bars`, `bottom`, `top`, `core`, `full`, `envelope`, `unit`, `taps_top` and `taps_bottom`.
-- **The current range** (every type but `former_range`) also has `impulse_from`, `impulse_to`, `poc`, `mature`, `pullback_pct`, `overlap_pct` and `overlap_range`.
+- **The current range** (every type but `former_range`) also has `impulse_from`, `impulse_to`, `poc`, `mature`, `pullback_pct`, `overlap_pct`, `overlap_range` and, since 1.5, `setup`: true if the range carries the setup mark after the bar (10.10), null if its impulse is not known. `setup` doesn't depend on "Mark setups"; the star in `text` does.
 - **A former range** has `ended`, `how` and `dir` instead.
 - **By type:** `breakout` adds `dir`, `kind`, `day` and `ahead`; `failed` adds `dir` and `before` (the edges before the return); `confirmed` adds `dir`; `ended` adds `how` and `dir`.
 - **`ahead`** names the nearest range per timeframe that lies in the breakout direction: `tf`, the fields of a former range, `state`, `poc` and `room`.
@@ -931,8 +932,10 @@ The input "Impulse filter" holds back the messages of a range whose impulse lack
 | Alert format | enum Text, JSON | Text | readable messages, or one JSON document per alert (8.7, D9) |
 | Impulse filter | enum Off, Quiet start, Full strength, Both | Both | holds back the messages of a range whose impulse did not start from a quiet phase or is below full strength (8.8, D38, D41) |
 | Zones around price | bool | on | the last ended range and the nearest ones around price always run on to the right (10.1, D42) |
+| Mark setups | bool | on | a star at ranges with a large impulse, a small pullback, a low height and at least 3 taps per side, in the label and in the messages (10.10, D43) |
+| Trade plan after a breakout | bool | off | entry, stop and target of the last confirmed breakout, drawn by a fixed rule (10.11, D44) |
 
-A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts"), 0.9.3 (from "Label size" to "Show POC"), 1.0 (from "Enlarged zone" to "Breakout alerts: not in the first 6 hours"), 1.1 ("Alert format"), 1.3 ("Impulse filter") and 1.4 ("Zones around price").
+A study keeps its saved inputs by position, so inputs added after 0.9.0 are declared last, in the order 0.9.1 ("Minimum range bars for alerts"), 0.9.3 (from "Label size" to "Show POC"), 1.0 (from "Enlarged zone" to "Breakout alerts: not in the first 6 hours"), 1.1 ("Alert format"), 1.3 ("Impulse filter"), 1.4 ("Zones around price") and 1.5 ("Mark setups", "Trade plan after a breakout").
 
 K and M are the only thresholds of the detection that a user should tune. Core is the default because it matches the marked zone, and its breakout bar holds for V from 30 to 105 px, against 30 to 74 px for Full (12.6.13). Taps signals a breakout only beyond every edge the range has tested, so it alerts later. In the sideways suites it sends fewer breakout alerts in choppy data and slightly fewer in the other two (12.5).
 
@@ -1046,7 +1049,7 @@ The status table sits in the corner chosen with "Table position" (default top ri
 ### 10.4 Debug mode
 
 - Ten Data Window values of the native engine: phase, d, X, key, status, n, vR, ev, shift and V.
-- One `log.info` line per event, in confirmed executions only.
+- One `log.info` line per event, in confirmed executions only. With "Trade plan after a breakout" on, also one line per new and one per finished trade plan (10.11): `FVR plan: {slot} | [key, direction, entry, stop, target, key of the target's range, open time of the entry's slot bar, open time of the entry's chart bar, result, open time of the last bar]`. The result is 0 for a new plan, 1 for the target, -1 for the stop.
 - A debug table at the bottom right with the last 40 events (bar open time in UTC and the event's values), the check counters and the first 10 invariant warnings (3.6). Pine Logs are hard to read from outside TradingView, but tables can be read reliably, so tests read this table.
 - The invariant and rule checks of 3.6.
 
@@ -1054,9 +1057,9 @@ The status table sits in the corner chosen with "Table position" (default top ri
 
 | Object | Use | Limit |
 |---|---|---|
-| Boxes | 3 × ((30 + 1) × 4 + 2) = 378 | 500 |
-| Labels | 3 × (30 + 1 + 100) = 393: one per range (10.6) and up to 100 tap numbers per slot (10.9) | 500 (`max_labels_count`) |
-| Lines | 3 × (30 × 3 + 1) = 273: two edge lines and one POC line per ended range, one POC line for the current range | 300 (`max_lines_count`) |
+| Boxes | 3 × ((30 + 1) × 4 + 2) = 378; with the trade plan (10.11) 2 more per slot = 384 | 500 |
+| Labels | 3 × (30 + 1 + 100) = 393: one per range (10.6) and up to 100 tap numbers per slot (10.9); with the trade plan 3 more per slot = 402 | 500 (`max_labels_count`) |
+| Lines | 3 × (30 × 3 + 1) = 273: two edge lines and one POC line per ended range, one POC line for the current range; with the trade plan 1 more per slot = 276 | 300 (`max_lines_count`) |
 | Linefills | 3 × 30 = 90: one per ended range | no setting; all 90 are kept (measured) |
 | Plots | 24 markers (27 with the parked early warning) + 10 Data Window values = 34 calls, only with input colours (a series colour costs two counts). TradingView reports 58 (T6) | 64 |
 | Requests / tables | 3 / 2 (status, debug) | |
@@ -1075,6 +1078,8 @@ Every range has one label: the current range and each kept ended range. Labels a
 
 **Room for tap numbers.** If a tap number (10.9) of the same range stands at the label's corner, the label moves out to the wick of the furthest such number and its text moves one line further. "At the corner" means within 32 chart bars of the label's start in the compact view, 52 in the detailed view, and within 0.75 V_r of the label's price. Both are estimates, because Pine does not know the zoom.
 
+**Setup mark.** The label of a marked setup starts with a star, and after a breakout with the impulse it is filled (10.10).
+
 The tap parts are shown while "Show taps" is on. A compact label starts with `{TF} · ` when more than one slot is on or a slot is requested.
 
 The tooltip has one fact per line:
@@ -1086,7 +1091,8 @@ The tooltip has one fact per line:
 5. `Taps {top}/{bottom} (top/bottom)`.
 6. `POC {price} (volume rows of {height})`, if the range has a POC (10.8).
 7. For an ended range, by relevance: "Price has not come back" (UNTESTED), "Price has come back" (TESTED), "Price has traded in it again" (ACCEPTED) or "Price has traded through it" (CONSUMED).
-8. Compact view: "Price is in it now" for a range that price is in again (10.7); "Migrating up" or "Migrating down" for a FORMING range; and per link `Overlaps the {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`, as long as the linked range is in the ledger and the two still intersect.
+8. For a marked setup (10.10): `Setup: impulse {size} V, pullback {pull}%, height {share}% of the impulse`.
+9. Compact view: "Price is in it now" for a range that price is in again (10.7); "Migrating up" or "Migrating down" for a FORMING range; and per link `Overlaps the {TF} range from {yyyy-MM-dd HH:mm} ({ov}%)`, as long as the linked range is in the ledger and the two still intersect.
 
 ### 10.7 Views and colours
 
@@ -1157,6 +1163,55 @@ With "Show taps" on, every counted tap (3.7) has its number on the chart, per si
 - **Pool:** 100 labels per slot. The current range comes first, then the ended ranges from the newest to the oldest. Taps before the first chart bar are left out.
 
 **Why numbers (D27):** the owner asked to see where the taps were. The label alone says "taps 3/1", and nobody can check that without the bars.
+
+### 10.10 Setup mark (1.5, D43)
+
+The owner looks for one picture in particular: a large impulse, a small pullback, a long flat range with several taps on both sides, then a breakout that continues the impulse. "Mark setups" (default on) marks such ranges, so that they are found at a glance. The mark changes no range and holds back or adds no message.
+
+**Conditions.** All four must hold:
+
+| Condition | Limit |
+|---|---|
+| Impulse | \|X - O\| >= 8 V_r |
+| Pullback (8.5), in whole percent as in the messages | at most 25% |
+| Height of the active edges | at most 0.25 of the impulse |
+| Taps | at least 3 on each side |
+
+They are tested after every bar of a FORMING range and on the bar of a breakout. The values of the breakout bar then stay for the pending and the ended range. If a breakout fails or the range reopens (4.5), they are tested again on every bar.
+
+**What it looks like:**
+
+| Range | Mark |
+|---|---|
+| FORMING with all four conditions | ☆ at the start of the label |
+| breakout with the impulse (boDir = rDir), PENDING or BROKEN | ★ at the start of the label, and the label is filled with the range's colour (10.7). The fill never fades, and the text is dark or white, whichever is easier to read on that colour |
+| breakout against the impulse, quiet end | none |
+
+The tooltip gets one more line (10.6), and the messages get the star (8.4). There is no other object on the chart. A filled label can't hold an empty line for a tap number at its corner. It moves out instead, by 1.5 V_r times the square root of the chart's bar length over the slot's: labels have a fixed size in pixels, and the price height of the visible chart grows roughly with the square root of its bar length.
+
+**What it is not.** The mark is a search aid. The limits were set once, from one example of the owner, and measured on 31 charts (15m, about 42 weeks, 5,413 breakouts of ranges with at least 12 bars): 121 breakouts carry the filled star, about 3 a week over all charts. After them, price moved 4 V_r in the breakout's direction before it moved 4 V_r against it in 46.1% of the cases, after the other breakouts in 46.9%. So a marked breakout is not known to run better than any other. A range with the four conditions breaks out with the impulse in 42% of the cases.
+
+### 10.11 Trade plan (1.5, D44)
+
+With "Trade plan after a breakout" on (default off), the chart shows an entry, a stop and a target for the last confirmed breakout of each slot, in the manner of TradingView's position tools. The prices follow a fixed rule. They measure what a breakout offers, they don't recommend a trade.
+
+**When.** The plan appears on the bar that confirms the breakout (CONFIRMED, 4.3), 5 slot bars after the breakout bar. The breakout must pass the limits of the breakout messages: the impulse filter (8.8), the minimum number of bars, "Only from mature ranges" and the first 6 hours (8.6), whether or not "Alert: breakout" is on. So a plan never belongs to a breakout that these settings mute.
+
+| Price | Rule |
+|---|---|
+| Entry | the close of the confirming bar |
+| Stop | the far edge of the range's box as drawn: the bottom after a breakout up, the top after a breakout down |
+| Target | the near edge of the nearest past range of the same slot that lies in the direction of the breakout, at least as far from the entry as the stop. Without one, the same distance as the stop (1 : 1) |
+
+- **Past ranges for the target:** the last N_keep other ranges of the slot that have ended, at the edges at which they are drawn, whatever their relevance and age. Ranges that ended before the first chart bar don't count. The target is chosen once and does not move. The tooltip names the range it comes from.
+- **Life of a plan:** from the first chart bar after the entry on, a high or low that touches the stop or the target ends it. If one bar touches both, the stop counts. A new plan of the slot replaces the old one, finished or not. A range that reopens (4.5) does not end its plan. A chart bar is judged when it is confirmed.
+- **Drawing:** a box from the entry to the target in the colour of "Up", a box from the entry to the stop in the colour of "Down", a line at the entry, and three labels: `TP {price} · 1 : {ratio}`, `Entry {price}` and `SL {price}`. The boxes start at the entry's bar and end at the last bar, at least 20 chart bars wide. A finished plan ends at its last bar and is drawn fainter. Only one label stays, at the price that was reached: `TP reached`, to the left of the box, where price had not been yet, or `SL reached`. After 100 more chart bars the plan disappears. The labels share one tooltip with the three prices, their distances and where they come from.
+- **Requested slots:** the entry is the close of the slot bar. The plan starts with the arrival bar (7.4) and appears once that chart bar is confirmed.
+- **Not in the messages:** neither the text nor the JSON format names a plan.
+
+**What the rule is worth.** On the 31 charts of 10.10, with the active edges, 3,469 confirmed breakouts of ranges with at least 12 bars gave on average -0.01 times the risk per plan (95% interval -0.05 to +0.04), before costs; those with a message -0.02 (-0.08 to +0.04). The target was reached first in 43% of the cases. So the rule has neither an advantage nor a disadvantage before spread and commission. The median stop was 4.7 V_r away, the median plan took 34 bars, and in 58% of the cases a past range gave the target.
+
+**Why the confirming bar.** On the breakout bar nobody knows yet whether the breakout holds. Counting only the confirmed breakouts from the breakout bar on would look better than it is, because the choice uses the 5 bars that follow.
 
 ## 11. Code architecture
 
@@ -1345,18 +1400,26 @@ UDTs exist only on the chart side:
   - the pools of boxes, labels, lines and linefills, with the tap numbers
   - the values of the slot bar before, for the messages, and the keys of the last ranges announced as new and as mature (8.2)
   - for the pullback X, O, the outer level, the count of closes beyond it and the furthest of them (8.5)
-  - the zone levels of the last 64 ranges (3.9)
+  - the kept entries of the last 64 ranges
+  - the last trade plan with its boxes, line and labels (10.11), and the key of the last range whose breakout passed the limits of the messages
   - the volume rows of the current range and the POCs of the last ranges (10.8)
+
+- `Kept`: what the chart side keeps of a range: its zone levels (3.9), the values of the setup mark (10.10), its edges as drawn and whether it has ended (10.11). Ended ranges stand in the order of their end.
+- `Plan`: entry, stop and target, the range of the target, and how the plan went (10.11).
 
 | Function | Responsibility |
 |---|---|
 | resolveSlot | 7.1 |
 | render | state array to boxes, labels, lines, styles and bands (10.1, 10.6 to 10.8, 6.3), setters only, called on a new version |
 | tapMarks, tagRoom | the tap numbers (10.9) and the room a label leaves them (10.6) |
-| zoneStep, zoneNow, zoneOf | the zone levels of the current and of an ended range (3.9) |
+| zoneStep, zoneNow | the zone levels of the current range (3.9) |
+| keptStep, keptNow, keptAt, keptOf | the kept entry of a range (3.9, 10.10, 10.11); the step only reads the slot, so messages, render and commit share it |
+| setupKind, star, setupLine, ink | the setup mark (10.10) |
 | rangeColor, tag, tip, edgeLine | the range's colour (10.7), its label and tooltip (10.6), one edge or POC line (10.1, 10.8) |
 | pocStep, pocAdd, pocBest, pocOf | 10.8; the step changes the slot and runs before render in the confirmed execution of a new slot bar |
 | messages | 8.2, 8.4, 8.6 |
+| boPasses | the limits of the breakout messages (8.2, 8.6, 8.8), shared by messages and commit |
+| planNew, planTrack, planDraw, planTag, planLog | the trade plan (10.11) |
 | muted, mutedLine | the impulse filter (8.8) and its line in the tooltip (10.6) |
 | checkBar, checkState | the invariants of 3.6, in debug mode |
 | pullStep, pullback | 8.5; the step only reads the slot, so messages and commit share it |
@@ -1371,6 +1434,7 @@ UDTs exist only on the chart side:
    - Set markers, native messages and the log for each slot with a new slot bar, then set lastEvent = tOpen.
    - Render each slot whose state version differs from rendered.
    - Send native messages in one `alert(..., alert.freq_once_per_bar_close)`.
+   - With "Trade plan after a breakout" on: start the plan of a breakout confirmed on the new slot bar, then test each slot's plan with this chart bar, and draw the plans on the last bar (10.11).
 6. Plot markers, debug lines and Data Window values.
 7. On `barstate.islast`, draw the status table.
 
@@ -1387,6 +1451,8 @@ UDTs exist only on the chart side:
 - Log only in confirmed executions and in debug mode. Build strings with `str.tostring(x, format.mintick)` and `str.format_time(t, pattern, syminfo.timezone)`.
 - Never count drawings with `box.all`. At the `max_boxes_count` limit it can briefly hold more boxes than the limit during unconfirmed executions (P1).
 - A script with `request.security()` can run the confirmed execution of a bar twice: in Bar Replay (P3) and live (T7). Every chart-side change and every alert must therefore be idempotent, which rendering on a new state version only already ensures. A native alert is then called twice with the same message; `alert.freq_once_per_bar_close` sends it once.
+- A script may have at most 100,256 compiled tokens. Version 1.4 has 93,989 and 1.5 has 98,901, so there is little room for further code. The editor's quick check does not report this limit, only a full compile ("Add to chart") does.
+- The branches of an if/else that ends a function need compatible types, for example no assignment of a UDT in one branch and a drawing call in the other. Only a full compile reports that too (CE10235).
 - A requested D bar can have a nominal close inside a trading pause, for example on Friday for forex. Do not compare `time_close("D")` with the chart bar's close; use the change of the slot's bar time (P3, P4).
 
 ## 12. Testing and calibration plan
@@ -2497,6 +2563,16 @@ Only the display changes (D42). The request came from daily use: the last ranges
 - **No forecast:** the zones say where earlier ranges lie. Whether price turns at them was not measured for 1.4.
 - **Unchanged:** the engine, all ranges, relevances and markers, every alert, the message formats, the harness and every expected value of 12.5 and 12.6. The JSON messages name the new version ("FVR 1.4.0").
 
+## Changes in 1.5
+
+Two additions to the display, both requested by the owner (D43, D44).
+
+- **Setup mark** (10.10): a star at ranges with a large impulse, a small pullback, a low height and at least 3 taps on each side. After a breakout with the impulse, the star and the label are filled. The text messages of such a range carry the star (8.4), and the JSON format has the new field `setup` (8.7).
+- **Trade plan** (10.11): entry, stop and target of the last confirmed breakout per slot, off by default.
+- **New inputs:** "Mark setups" (on) and "Trade plan after a breakout" (off). With both off, the drawing and the text messages are those of 1.4.
+- **No advantage measured:** marked breakouts run no better than others, and the trade plan ends at about zero before costs. Both sections name the numbers.
+- **Unchanged:** the engine, all ranges, relevances and markers, which messages are sent and when, the harness and every expected value of 12.5 and 12.6. The JSON messages name the new version ("FVR 1.5.0"); the schema version stays 1, because a field was only added.
+
 ## Decisions
 
 Status as of 2026-12-30. "Adopted" means the recommended default is in force and is revisited during calibration (12.7).
@@ -2550,3 +2626,5 @@ Status as of 2026-12-30. "Adopted" means the recommended default is in force and
 40. **D40 Suite ceilings of 1.3.** Decided by the owner (2026-12-24): the rates of 1.3 in 12.5 are the new ceilings and replace those of 1.2 (D36). All are at or below the old ones, except N1 in Taps mode: 0.22 instead of 0.18 breakouts and failures, 0.78 instead of 0.69 events with an alert and 0.42 instead of 0.23 moved edges per 100 bars. The owner accepts this exception. Reason: the four additional breakouts come from 2 of the 30 seeds, and Taps is not the default mode.
 41. **D41 Both conditions by default.** Decided by the owner (2026-12-25) after the blind round 8 (12.7): the default of the impulse filter is "Both" instead of "Quiet start" (8.8). Reason: fewer messages, and a larger share of them follows a strong impulse. The owner accepts that messages of some good ranges are held back too. By the criteria of round 7 both conditions together kept too few strong impulses, and round 8 did not test full strength as planned, so this is a choice and not a test result. The conditions of D37 stay. A filter for impulses out of a sideways stretch is not added, because it keeps too few of the strong ones.
 42. **D42 Zones around price.** Requested by the owner (2026-12-30) from daily use: the last ranges stay visible and run on to the right, also after price has closed beyond both of their sides (10.1). Only the last ended range, the nearest ones above and below price and the last one that contains price do so, because drawing on every kept range shows no zone more next to price and fills the chart. The input can be switched off.
+43. **D43 Setup mark.** Decided by the owner (2026-12-30) after a mock-up: ranges of the kind the owner looks for get a star, in the label and in the messages (10.10). The limits come from one example and were fixed before they were counted. They stay as they are although no advantage was measured, because the mark is meant to find such pictures, not to select better breakouts. It is no filter.
+44. **D44 Trade plan.** Requested by the owner (2026-12-30): once a breakout is confirmed, the chart can show an entry, a stop and a target like TradingView's position tools (10.11). It is off by default, because it fills the chart and the rule has no measured advantage. The rule was fixed and measured before it was built. The target needs at least the distance of the stop, because in half of the cases the nearest past range lies closer than the stop.
