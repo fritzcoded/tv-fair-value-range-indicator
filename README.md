@@ -2,7 +2,7 @@
 
 A free, open-source TradingView indicator that finds **fair value ranges**. A fair value range is the zone where price moves sideways after an unusually strong rise or fall.
 
-> **Status:** version 1.3.1. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends about a third as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
+> **Status:** version 1.4.0. It changes only the display: the last past range and the nearest ones around price now always run on to the right. The rules and the alerts are those of 1.3.1. On 24 charts (15 minutes), the indicator draws about a third fewer ranges than 1.2.0 and, with the default inputs, sends about a third as many alerts for new ranges and breakouts. It still misses many breakouts, and about one breakout in three fails. Read [Known limits](#known-limits) before you rely on its alerts.
 
 The indicator detects ranges, counts their taps, draws the current range and past ranges, marks a new range that forms inside an old one, and sends alerts when a range forms or breaks out. It does this for up to three timeframes in one chart: the chart's own and up to two higher ones.
 
@@ -21,7 +21,7 @@ After a strong impulse move, a market often pauses and trades sideways in a rang
 - **Continues a range that isn't over.** If price comes back soon after a confirmed breakout, and the breakout didn't go far, the old range goes on. You don't get a second range next to it.
 - **Counts taps.** A tap is a test of the top or bottom of the range that price turned away from. Each tap has its number on the chart. The counts show how well a range is established (see [Taps](#taps)).
 - **Finds the next range after a slow exit.** If price drifts out of a range without a breakout, the next pause can become a new range, but only if the move before it was as strong as an impulse. A weak drift doesn't count.
-- **Shows past ranges.** The edges of a past range run on to the right as two lines until price has closed clearly beyond it on both sides; then they end at that bar. The range disappears once price hasn't traded in it for a long time. Its colour shows whether price left it upwards or downwards. Ranges that price hasn't revisited yet are drawn strong, and the range price is in right now is drawn strongest.
+- **Shows past ranges.** The edges of a past range run on to the right as two lines until price has closed clearly beyond it on both sides; then they end at that bar. The last past range and the nearest ones above and below price always run on, so you can see which zones price could reach next. A range disappears once price hasn't traded in it for a long time. Its colour shows whether price left it upwards or downwards. Ranges that price hasn't revisited yet are drawn strong, and the range price is in right now is drawn strongest.
 - **Shows the point of control (POC)** of every range: the price at which most volume traded among exactly the bars of that range.
 - **Marks overlaps.** When price returns to an older range and forms a new one inside it, the overlap is shown as a band and named in the alert. The new range keeps its own edges: they are often a little shifted, because the market's fair value has moved since then. The link shows that this zone has stopped price before.
 - **Shows up to three timeframes in one chart.** Example: 15m ranges with the 1H and 4H ranges on top. Each timeframe has its own colour for the range that is forming, and the labels name the timeframe. Each higher timeframe is calculated on its own bars, so its ranges are the same as on a chart of that timeframe. A status table shows what each timeframe is doing.
@@ -112,8 +112,9 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
   - **Colour:** green if price left the range upwards, red if it left downwards, grey if the range ended without a breakout.
   - **Strong lines:** price hasn't come back into the range since it ended.
   - **Faint lines:** price has closed inside it again.
+  - **Lines of medium strength:** price has come back to the range or closed beyond both of its edges, but it is one of the zones around price: the last past range, the nearest one above price, the nearest one below, or the last one that price is in. These always run on to the right. They show where earlier ranges lie, not that price will turn there. To hide the used-up ones again, switch "Zones around price" off.
   - **Thick lines and a stronger fill:** price is in the range right now, or a new range is forming inside it.
-  - **No lines, only a faint box:** price has closed clearly beyond both edges. The range is used up.
+  - **No lines, only a faint box:** price has closed clearly beyond both edges, and the range is none of the zones around price. It is used up.
 - **POC:** a dashed line across the range's own bars marks its point of control, the price at which most volume traded among exactly these bars. On a chart without volume it is the price at which most bars traded.
 - **Range in old value:** when a forming range overlaps a past range by at least 30% of the smaller one, a filled band marks the overlap, the tooltip names the past range, and the past range gets thick lines while the new range forms. A range links to at most two past ranges. The band stays after the new range has ended.
 - **Timeframes:** with more than one timeframe switched on, every label starts with its timeframe, such as "1H · 20 bars", and each timeframe puts its labels at another corner of the box. A higher timeframe's boxes are placed by time, so they line up with that timeframe's bars.
@@ -123,7 +124,7 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 **Detailed view:** set "View" to "Detailed" to see more on the chart itself.
 
 - **Labels:** full texts, such as "15m forming, 14 bars, taps 3/2, mature, migrating up, in old value".
-- **Past ranges:** the line style shows the state. Solid: price hasn't come back. Dashed: price has closed inside it again. Dotted and cut: price has closed clearly beyond both edges.
+- **Past ranges:** the line style shows the state. Solid: price hasn't come back. Dashed: price has closed inside it again. Dotted: price has closed clearly beyond both edges. The lines end at that bar, unless the range is one of the zones around price.
 - **Overlap band:** dotted, with a text that names the past range.
 - **Markers:** also a diamond when a range forms, a circle for a quiet end, the flag for a return into a past range, and a small dot on the bar on which price reaches the top or bottom quarter of the range.
 - **Status table:** with a header and each timeframe's last event.
@@ -164,12 +165,13 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 | Up, down, quiet end | green, red, grey | The three colours of "Breakout direction": left upwards, left downwards, ended without a breakout. |
 | Show POC | on | Draws the dashed POC line of each range and names the POC in the label's tooltip. |
 | Enlarged zone | on | Draws the box with the levels outside the range that price has reached twice before it came back. Off: the box shows the breakout edges. The taps are counted at the enlarged zone in both cases. |
+| Zones around price | on | The last past range, the nearest ones above and below price and the last one that price is in always run on to the right, even if price has closed beyond both of their edges. Off: such a range ends at the bar on which that happened. Alerts don't change. |
 
 **Adjusting it:** the defaults are the tested settings. For fewer and stronger ranges, raise "Impulse size (K)" in small steps, such as 3.25 or 3.5. For more alerts, set "Impulse filter" to Quiet start or Off. To get alerts for shorter ranges too, lower "Minimum range bars for alerts"; 6 means every length. If you don't want to see short ranges on the chart at all, raise "Minimum range bars (M)".
 
 ## Known limits
 
-The rules were checked on 40 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 30 of them the range ends with a breakout. All 40 charts were known when the rules of version 1.3.0 were chosen, so the results on new charts can be worse.
+The rules were checked on 40 charts on which a person had marked the range or confirmed a proposed one: forex, index futures, commodities, crypto and stocks, from 5 minutes to 1 day. In 30 of them the range ends with a breakout. All 40 charts were known when the rules of version 1.3.0 were chosen, so the results on new charts can be worse. Version 1.4.0 changes only the display, so the rates of 1.3.1 also hold for it.
 
 | Measured on the 40 charts | 1.2.0 | 1.3.1, impulse filter off | 1.3.1, defaults | Goal |
 |---|---|---|---|---|
@@ -189,6 +191,7 @@ The rules were checked on 40 charts on which a person had marked the range or co
 - **Edges can be pulled along:** if price grinds slowly in one direction and swings back into the range each time, the edge follows it, and the range becomes much taller than you would draw it. On the 24 charts, 90% of the ranges were at most 3.7 units tall, and the tallest was 11.5 units. A unit is about the size of a typical bar.
 - **Pullback limit:** the 40% are a choice of what counts as a range, not a proven advantage. Before there was a limit, on 125 charts, price reached a target as far away as the other side of the range in 22 of 51 cases (43%) with a pullback above 50%, and in 173 of 340 (51%) with less. The difference is within what chance can produce.
 - **No forecast:** after a breakout, price did not move further in its direction than chance would explain (10,367 breakouts on 31 charts, measured with the rules of version 0.9). The same is true after a failed breakout: price reached the other side of the range as often as chance would (67%, 660 cases on 20 charts). Use the alert as a hint to look at the chart, not as a trade signal.
+- **Zones around price:** they are a map of earlier ranges, not price targets. They also can't show a range that the indicator no longer keeps: on the same 24 charts with the default inputs, a past range runs on both above and below price on 43% of the bars (before 1.4.0: 23%). To see more of them, raise "Ranges kept per timeframe" and "Relevance horizon (bars)".
 - **Sideways markets:** the indicator can send alerts where you would see no range. In artificial sideways data it signals 1.0 to 1.8 events per 100 bars with the default boundaries (new ranges, breakouts and failed breakouts, before the 12-bar rule and the impulse filter). On real charts this is not measured yet.
 - **POC:** on short ranges the POC is approximate, because the volume is spread almost evenly over the prices. On 11 ranges of 9 to 51 bars on one chart, the strongest price level held only 5 to 8% of the range's volume. The POC is calculated from the chart's bars: a higher timeframe's range can have a slightly different POC on another chart timeframe, and a range that began before the chart's loaded history has none. In forex the volume is the number of price changes, not traded volume.
 - **Data feeds:** prices differ slightly between brokers and exchanges, and a close decision can fall differently. On one day, seven GBPUSD feeds showed the same breakout at two different times: three feeds at 13:00 UTC, four at 14:45 UTC.
