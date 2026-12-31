@@ -126,7 +126,7 @@ Alerts that were sent are not taken back. The triangle of a breakout stays on th
 
 ## Usage
 
-1. Open the Pine Editor in TradingView, paste the contents of [src/fair_value_range.pine](src/fair_value_range.pine) into a new indicator and click "Add to chart".
+1. Add the indicator to your chart from its [TradingView page](https://www.tradingview.com/script/2qCZb5fZ/). Or, to change the code yourself, open the Pine Editor in TradingView, paste the contents of [src/fair_value_range.pine](src/fair_value_range.pine) into a new indicator and click "Add to chart".
 2. To get alerts, create one alert on the indicator with the condition "Any alert() function call".
 3. An alert keeps the script version and the inputs it was created with. After you update the script or change an input, delete the alert and create it again.
 
